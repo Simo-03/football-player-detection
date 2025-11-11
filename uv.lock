@@ -170,12 +170,14 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "ruff" },
+    { name = "torch" },
     { name = "ultralytics" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "ruff", specifier = ">=0.14.4" },
+    { name = "torch", specifier = ">=2.9.0" },
     { name = "ultralytics", specifier = ">=8.3.227" },
 ]
 

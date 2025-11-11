@@ -208,4 +208,8 @@ __marimo__/
 
 # Data
 data/
+runs/
 .DS_Store
+
+# Models
+*.pt
