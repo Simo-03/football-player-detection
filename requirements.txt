@@ -1,1 +1,4 @@
 ultralytics
+pandas
+jupyterlab
+lap

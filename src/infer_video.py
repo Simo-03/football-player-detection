@@ -1,0 +1,113 @@
+import os
+import csv
+
+from pathlib import Path
+from ultralytics import YOLO
+
+CLASSES = ["Ball", "Goalkeeper", "Player", "Referee"]
+
+def infer_video(
+    video_path: str,
+    weights: str,
+    output_path: str = "outputs/video_tracking",
+    device: str = "mps",
+    image_size: int = 640,
+    iou_thresh: float = 0.6,
+    conf_ball: float = 0.15,
+    conf_player: float = 0.25,
+    vid_stride: int = 1,
+    tracker_cfg: str = "configs/bytetrack.yaml"
+    ) -> None:
+    """
+    Infer video using the model and save the results to the output path.
+    """
+    os.makedirs(output_path, exist_ok=True)
+    model = YOLO(weights)
+
+    # run the model on the video 
+    results = model.track(
+        source=video_path,
+        device=device,
+        imgsz=image_size,
+        conf=min(conf_ball, conf_player),
+        iou=iou_thresh,
+        save=True,              # saves annotated video
+        save_txt=False,
+        save_conf=False,
+        project=output_path,
+        name="tracked",
+        tracker=tracker_cfg,    # uses configs/bytetrack.yaml
+        vid_stride=vid_stride,
+        stream=True,            # iterate frame by frame
+        max_det=200,
+        agnostic_nms=True,
+        persist=True,           # keep track IDs across the whole video
+    )
+
+    # create the output directory
+    out_dir_tracked = Path(output_path) / "tracked"
+    out_dir_tracked.mkdir(parents=True, exist_ok=True)
+
+    # create the csv file
+    csv_path = out_dir_tracked / "detections.csv"
+
+    with open(csv_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["frame", "track_id", "class", "class_name", "confidence", "x1", "y1", "x2", "y2", "width", "height"])
+
+        frame_count = 0
+
+        # iterate over the results
+        for result in results:
+            frame_count += 1
+
+            # if there are no boxes, skip the frame
+            if result.boxes is None or len(result.boxes) == 0:
+                continue
+
+            # get the boxes
+            boxes = result.boxes
+            xyxy = boxes.xyxy.cpu().numpy()
+            cls = boxes.cls.cpu().numpy().astype(int)
+            # get the confidence
+            conf = boxes.conf.cpu().numpy()
+
+            # get the ids
+            ids = None
+            # if the boxes have ids, get the ids
+            if hasattr(boxes, "id") and boxes.id is not None:
+                ids = boxes.id.cpu().numpy().astype(int)
+
+            # get the height and width of the image
+            height, width = result.orig_img.shape[:2]
+
+            for i, (x1, y1, x2, y2) in enumerate(xyxy):
+                c = cls[i]
+                p = float(conf[i])
+                cname = CLASSES[c] if 0 <= c < len(CLASSES) else str(c)
+
+                if cname == "Ball" and p < conf_ball:
+                    continue
+                if cname != "Ball" and p < conf_player:
+                    continue
+
+                if ids is not None and i < len(ids) and ids[i] is not None:
+                    tid = int(ids[i])
+                else:
+                    tid = -1
+                writer.writerow([
+                    frame_count,
+                    tid,
+                    c,
+                    cname,
+                    f"{p:.4f}",
+                    int(x1),
+                    int(y1),
+                    int(x2),
+                    int(y2),
+                    width,
+                    height,
+                ])
+
+    print(f"Saved annoted video to {out_dir_tracked}")
+    print("Saved tracked csv to {csv_path}")

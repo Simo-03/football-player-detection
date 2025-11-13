@@ -208,8 +208,24 @@ __marimo__/
 
 # Data
 data/
+assets/
 runs/
 .DS_Store
 
-# Models
+# Models weights
 *.pt
+
+# Outputs
+outputs/
+
+# Logs
+logs/
+
+# Project structure
+PROJECT_STRUCTURE.md
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+
+football_fyp/

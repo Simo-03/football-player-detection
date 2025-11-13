@@ -1,0 +1,21 @@
+tracker_type: bytetrack
+
+# We LOWER these thresholds so GK (0.4–0.55 conf) can get tracks
+track_high_thresh: 0.45       # default ~0.6
+new_track_thresh: 0.45        # default ~0.7
+track_low_thresh: 0.1         # default ~0.1 (keep same)
+
+# Tracking duration
+max_time_lost: 30             # default 30
+track_buffer: 30              # ensure compatibility with latest Ultralytics trackers
+
+# Matching behaviour
+match_thresh: 0.7
+fuse_score: True
+
+# Appearance / proximity heuristics
+proximity_thresh: 0.5
+appearance_thresh: 0.25
+
+# Max detections per image
+max_per_image: 200
