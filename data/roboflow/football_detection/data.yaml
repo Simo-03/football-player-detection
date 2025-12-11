@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 4
+names: ['Ball', 'Goalkeeper', 'Player', 'Referee']
+
+roboflow:
+  workspace: football-players-detection-rm9qv
+  project: football-updated-g0fwo-kyewr
+  version: 1
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/football-players-detection-rm9qv/football-updated-g0fwo-kyewr/dataset/1

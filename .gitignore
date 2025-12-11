@@ -205,9 +205,14 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
-
 # Data
-data/
+# Ignore everything under data/
+data/**
+
+# But keep this specific config file
+!data/roboflow/
+!data/roboflow/football_detection/
+!data/roboflow/football_detection/data.yaml
 assets/
 runs/
 .DS_Store
@@ -229,3 +234,4 @@ PROJECT_STRUCTURE.md
 
 
 football_fyp/
+notebooks/
