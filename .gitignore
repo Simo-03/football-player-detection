@@ -213,6 +213,9 @@ data/**
 !data/roboflow/
 !data/roboflow/football_detection/
 !data/roboflow/football_detection/data.yaml
+!data/roboflow/
+!data/roboflow/football-field-detection/
+!data/roboflow/football-field-detection/data.yaml
 assets/
 runs/
 .DS_Store

@@ -1,5 +1,6 @@
 import os
 import csv
+import itertools
 
 from pathlib import Path
 from ultralytics import YOLO
@@ -7,8 +8,8 @@ from ultralytics import YOLO
 CLASSES = ["Ball", "Goalkeeper", "Player", "Referee"]
 
 def infer_video(
-    video_path: str,
     weights: str,
+    video_path: str,
     output_path: str = "outputs/video_tracking",
     device: str = "mps",
     image_size: int = 640,
@@ -44,11 +45,33 @@ def infer_video(
         persist=True,           # keep track IDs across the whole video
     )
 
-    # create the output directory
-    out_dir_tracked = Path(output_path) / "tracked"
+    # Determine the actual output directory (Ultralytics may create tracked, tracked2, etc.)
+    # Peek at the first result to get save_dir without consuming the iterator
+    output_path_obj = Path(output_path)
+    out_dir_tracked = None
+    csv_path = None
+    
+    # Use itertools.tee to peek at first result without consuming it
+    results_iter1, results_iter2 = itertools.tee(results, 2)
+    
+    # Try to get save_dir from first result
+    try:
+        first_result = next(results_iter1)
+        if hasattr(first_result, 'save_dir') and first_result.save_dir:
+            out_dir_tracked = Path(first_result.save_dir)
+        else:
+            # Fallback: find the most recently modified tracked* directory
+            tracked_dirs = sorted(output_path_obj.glob("tracked*"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+            if tracked_dirs:
+                out_dir_tracked = tracked_dirs[0]
+            else:
+                out_dir_tracked = output_path_obj / "tracked"
+    except StopIteration:
+        # No results, use default
+        out_dir_tracked = output_path_obj / "tracked"
+    
+    # Ensure the directory exists
     out_dir_tracked.mkdir(parents=True, exist_ok=True)
-
-    # create the csv file
     csv_path = out_dir_tracked / "detections.csv"
 
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
@@ -57,8 +80,8 @@ def infer_video(
 
         frame_count = 0
 
-        # iterate over the results
-        for result in results:
+        # iterate over the results (using the second iterator that includes the first result)
+        for result in results_iter2:
             frame_count += 1
 
             # if there are no boxes, skip the frame
@@ -110,4 +133,4 @@ def infer_video(
                 ])
 
     print(f"Saved annoted video to {out_dir_tracked}")
-    print("Saved tracked csv to {csv_path}")
+    print(f"Saved tracked csv to {csv_path}")
