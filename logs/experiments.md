@@ -66,6 +66,74 @@
 
 ---
 
+## Model: YOLOv8s-pose - pitch_kpts32_y8s_960_e1502 (Keypoint Detection)
+
+**Date:** December 2024  
+**Training Platform:** Google Colab  
+**Model Type:** Pose Estimation / Keypoint Detection
+
+**Environment:**
+- Ultralytics: 8.3.237
+- Python: 3.12.12
+- PyTorch: 2.9.0+cu126
+- Device: CUDA:0 (Tesla T4, 15095MiB)
+
+**Model Architecture:**
+- Model: YOLOv8s-pose
+- Parameters: 12,177,459
+- GFLOPs: 32.5
+- Layers: 81 (fused)
+- Image Size: 960
+- Keypoints: 32 (pitch keypoints)
+
+**Training Configuration:**
+- Epochs: 1502 (based on model name)
+- Model Path: `/content/football-player-detection/football_fyp/pitch_kpts32_y8s_960_e1502/weights/`
+- Best Model: `best.pt`
+
+**Validation Dataset:**
+- Images: 34
+- Instances: 34
+- Task: Pitch keypoint detection
+
+**Best Model Validation Results:**
+
+**Bounding Box Metrics:**
+
+| Metric     | Value |
+|------------|-------|
+| Precision  | 0.998 |
+| Recall     | 1.000 |
+| mAP50      | 0.995 |
+| mAP50-95   | 0.897 |
+
+**Pose/Keypoint Metrics:**
+
+| Metric     | Value |
+|------------|-------|
+| Precision  | 0.940 |
+| Recall     | 0.941 |
+| mAP50      | 0.936 |
+| mAP50-95   | 0.452 |
+
+**Performance:**
+- Preprocess: 0.3ms
+- Inference: 8.3ms
+- Loss: 0.0ms
+- Postprocess: 1.2ms
+- **Total per image: ~9.8ms**
+
+**Key Results:**
+- ✅ **Excellent bounding box detection**: mAP50 = 0.995, Perfect recall (1.000)
+- ✅ **Strong keypoint detection**: mAP50 = 0.936, Balanced precision/recall (~0.94)
+- ✅ **Very fast inference**: ~9.8ms per image (faster than detection model)
+- ✅ **High precision**: 0.998 box precision, 0.940 pose precision
+- ⚠️ **Keypoint mAP50-95 lower** (0.452) - typical for keypoint tasks, stricter metric
+
+**Use Case:** Pitch/keypoint detection for field calibration and player position analysis
+
+---
+
 ## Tracking Configuration: ByteTrack (Optimized)
 
 **Config File:** `configs/bytetrack.yaml`
@@ -163,14 +231,29 @@ max_per_image: 200
    - Increased max_time_lost (50) handles occlusions better
    - Tighter matching (0.75) reduces ID switches
 
+7. **Keypoint detection model (YOLOv8s-pose) shows excellent performance**
+   - Bounding box mAP50: 0.995 (near-perfect detection)
+   - Keypoint mAP50: 0.936 (strong pose estimation)
+   - Very fast inference: ~9.8ms per image
+   - 32 keypoints for pitch calibration and field analysis
+
 ---
 
 ## Model Comparison
 
-| Model | Epochs | mAP50 | Recall | Training Time |
-|-------|--------|-------|--------|---------------|
-| YOLO11s (960px, 50 epochs) | 50 | 0.830-0.833 | 0.787 | ~26 min |
-| YOLO11n (640px, 10 epochs) | 10 | 0.247-0.333 | 0.253-0.328 | - |
+### Detection Models
+
+| Model | Type | Epochs | Box mAP50 | Box Recall | Training Time |
+|-------|------|--------|-----------|------------|---------------|
+| YOLO11s (960px) | Detection | 50 | 0.830-0.833 | 0.787 | ~26 min |
+| YOLO11n (640px) | Detection | 10 | 0.247-0.333 | 0.253-0.328 | - |
 
 **Conclusion:** YOLO11s with 50 epochs and 960px input size significantly outperforms YOLO11n, achieving 2.5x better mAP50 and 2.4x better recall.
 
+### Keypoint Detection Model
+
+| Model | Type | Epochs | Box mAP50 | Pose mAP50 | Inference Speed |
+|-------|------|--------|-----------|------------|-----------------|
+| YOLOv8s-pose (960px, 32 kpts) | Pose/Keypoints | 1502 | 0.995 | 0.936 | ~9.8ms |
+
+**Conclusion:** YOLOv8s-pose achieves excellent bounding box detection (mAP50: 0.995) and strong keypoint detection (mAP50: 0.936) for pitch calibration tasks. Very fast inference at ~9.8ms per image.
