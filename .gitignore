@@ -207,18 +207,27 @@ marimo/_lsp/
 __marimo__/
 # Data
 # Ignore everything under data/
+## Data
 data/**
 
-# But keep this specific config file
-!data/roboflow/
-!data/roboflow/football_detection/
-!data/roboflow/football_detection/data.yaml
-!data/roboflow/
-!data/roboflow/football-field-detection/
-!data/roboflow/football-field-detection/data.yaml
+# Keep Roboflow dataset YAMLs only
+!data/roboflow/**/
+!data/roboflow/**/data.yaml
+
+# Demo assets (ignore for now)
 assets/
+
+# YOLO / output artifacts
 runs/
-.DS_Store
+outputs/
+logs/
+
+# Weights / exports (optional but recommended)
+*.pt
+*.onnx
+
+# macOS
+**/.DS_Store
 
 # Models weights
 *.pt
@@ -238,3 +247,5 @@ PROJECT_STRUCTURE.md
 
 football_fyp/
 notebooks/
+
+models/

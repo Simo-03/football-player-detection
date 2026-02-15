@@ -1,0 +1,71 @@
+from dataclasses import dataclass
+from typing import Tuple, List, Optional
+import numpy as np
+
+BBox = Tuple[int, int, int, int]
+
+@dataclass(frozen=True)
+class Detection:
+    bbox: BBox
+    conf: float
+    cls_name: str    # class name
+    cls_id: int # class id
+    team_id: Optional[int] = None
+    team_conf: Optional[float] = None
+
+@dataclass
+class Track:
+    track_id: int
+    detection: Detection
+    kit_feat_ema: Optional[np.ndarray] = None # For smoothing
+
+    @property
+    def bbox(self) -> BBox:
+        return self.detection.bbox # to call it like tracked_det.bbox instead of tracked_det.det.bbox
+    
+    @property
+    def conf(self) -> float: 
+        return self.detection.conf
+    
+    @property
+    def cls_id(self) -> int: 
+        return self.detection.cls_id
+    
+    @property
+    def cls_name(self) -> str: 
+        return self.detection.cls_name
+
+    @property
+    def team_id(self) -> Optional[int]:
+        return self.detection.team_id
+    
+    @team_id.setter
+    def team_id(self, value: int):
+        object.__setattr__(self.detection, 'team_id', value)
+
+    @property
+    def team_conf(self) -> Optional[float]:
+        return self.detection.team_conf
+    
+    @team_conf.setter
+    def team_conf(self, value: float):
+        object.__setattr__(self.detection, 'team_conf', value)
+
+    @property
+    def center(self) -> Tuple[float, float]:
+        x1, y1, x2, y2 = self.bbox
+        return ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
+
+    @property
+    def foot_position(self) -> Tuple[float, float]:
+        # assume the bottom of the bbox is the foot position
+        x1, y1, x2, y2 = self.bbox
+        return ((x1 + x2) / 2.0, float(y2))
+
+@dataclass
+class FrameData:
+    frame_idx: int
+    tracks: List[Track]
+    width: int
+    height: int
+    img: Optional[np.ndarray] = None
