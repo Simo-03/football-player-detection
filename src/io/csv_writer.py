@@ -15,6 +15,7 @@ HEADER = [
     "cx", "cy",
     "fx", "fy",
     "width", "height",
+    "team_id", "team_conf",
 ]
 
 class CsvWriter:
@@ -41,6 +42,8 @@ class CsvWriter:
                 f"{cx:.2f}", f"{cy:.2f}",
                 f"{fx:.2f}", f"{fy:.2f}",
                 width, height,
+                t.team_id if t.team_id is not None else -1,
+                f"{t.team_conf:.2f}" if t.team_conf is not None else -1,
             ])
 
     def close(self) -> None:

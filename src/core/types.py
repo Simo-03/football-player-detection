@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from typing import Tuple, List
+from typing import Tuple, List, Optional
+import numpy as np
 
 BBox = Tuple[int, int, int, int]
 
@@ -9,11 +10,14 @@ class Detection:
     conf: float
     cls_name: str    # class name
     cls_id: int # class id
+    team_id: Optional[int] = None
+    team_conf: Optional[float] = None
 
-@dataclass(frozen=True)
+@dataclass
 class Track:
     track_id: int
     detection: Detection
+    kit_feat_ema: Optional[np.ndarray] = None # For smoothing
 
     @property
     def bbox(self) -> BBox:
@@ -32,6 +36,22 @@ class Track:
         return self.detection.cls_name
 
     @property
+    def team_id(self) -> Optional[int]:
+        return self.detection.team_id
+    
+    @team_id.setter
+    def team_id(self, value: int):
+        object.__setattr__(self.detection, 'team_id', value)
+
+    @property
+    def team_conf(self) -> Optional[float]:
+        return self.detection.team_conf
+    
+    @team_conf.setter
+    def team_conf(self, value: float):
+        object.__setattr__(self.detection, 'team_conf', value)
+
+    @property
     def center(self) -> Tuple[float, float]:
         x1, y1, x2, y2 = self.bbox
         return ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
@@ -48,7 +68,4 @@ class FrameData:
     tracks: List[Track]
     width: int
     height: int
-
-    @property
-    def n_tracks(self) -> int: 
-        return len(self.tracks)
+    img: Optional[np.ndarray] = None

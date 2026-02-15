@@ -1,5 +1,4 @@
 
-
 from ultralytics import YOLO
 from typing import Dict, Iterator, List
 from src.core.types import Detection, Track, FrameData
@@ -60,6 +59,7 @@ class Tracker:
             project=output_path,
             name=run_name,
             save=True,
+            exist_ok=True,
             stream=True,
             persist=True,
             verbose=False,
@@ -136,4 +136,4 @@ class Tracker:
         for frame_idx, r in enumerate(results, start=1):
             tracks = self.to_tracks(r)
             h, w = r.orig_img.shape[:2]
-            yield FrameData(frame_idx=frame_idx, tracks=tracks, width=w, height=h)
+            yield FrameData(frame_idx=frame_idx, tracks=tracks, width=w, height=h, img=r.orig_img)
