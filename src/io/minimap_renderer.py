@@ -1,0 +1,146 @@
+from typing import List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+from src.core.types import Track
+
+
+class MinimapRenderer:
+    """
+    Draws a 2D pitch minimap and overlays projected track positions.
+    """
+
+    def __init__(
+        self,
+        pitch_length_m: float,
+        pitch_width_m: float,
+        minimap_width_px: int = 360,
+        minimap_height_px: int = 232,
+        margin_px: int = 20,
+    ):
+        self.pitch_length_m = pitch_length_m
+        self.pitch_width_m = pitch_width_m
+        self.minimap_width_px = minimap_width_px
+        self.minimap_height_px = minimap_height_px
+        self.margin_px = margin_px
+
+        self._base_canvas = self._build_pitch_canvas()
+
+    def _world_to_canvas(self, x_m: float, y_m: float) -> Tuple[int, int]:
+        x = int(np.clip((x_m / self.pitch_length_m) * (self.minimap_width_px - 1), 0, self.minimap_width_px - 1))
+        y = int(np.clip((y_m / self.pitch_width_m) * (self.minimap_height_px - 1), 0, self.minimap_height_px - 1))
+        return x, y
+
+    def _draw_line_m(self, canvas: np.ndarray, p1_m: Tuple[float, float], p2_m: Tuple[float, float], color, thickness=1):
+        p1 = self._world_to_canvas(*p1_m)
+        p2 = self._world_to_canvas(*p2_m)
+        cv2.line(canvas, p1, p2, color, thickness, lineType=cv2.LINE_AA)
+
+    def _draw_rect_m(
+        self,
+        canvas: np.ndarray,
+        left_m: float,
+        top_m: float,
+        right_m: float,
+        bottom_m: float,
+        color,
+        thickness=1,
+    ):
+        p1 = self._world_to_canvas(left_m, top_m)
+        p2 = self._world_to_canvas(right_m, bottom_m)
+        cv2.rectangle(canvas, p1, p2, color, thickness, lineType=cv2.LINE_AA)
+
+    def _build_pitch_canvas(self) -> np.ndarray:
+        canvas = np.full((self.minimap_height_px, self.minimap_width_px, 3), (38, 130, 56), dtype=np.uint8)
+        line_color = (240, 240, 240)
+
+        # Outer boundary.
+        self._draw_rect_m(canvas, 0.0, 0.0, self.pitch_length_m, self.pitch_width_m, line_color, thickness=2)
+
+        # Halfway line.
+        self._draw_line_m(
+            canvas,
+            (self.pitch_length_m / 2.0, 0.0),
+            (self.pitch_length_m / 2.0, self.pitch_width_m),
+            line_color,
+            thickness=2,
+        )
+
+        # Center circle and spot.
+        center = self._world_to_canvas(self.pitch_length_m / 2.0, self.pitch_width_m / 2.0)
+        radius_px = int((9.15 / self.pitch_length_m) * (self.minimap_width_px - 1))
+        cv2.circle(canvas, center, max(radius_px, 1), line_color, 1, lineType=cv2.LINE_AA)
+        cv2.circle(canvas, center, 2, line_color, -1, lineType=cv2.LINE_AA)
+
+        # Penalty boxes.
+        self._draw_rect_m(canvas, 0.0, 13.84, 16.5, 54.16, line_color, thickness=1)
+        self._draw_rect_m(canvas, self.pitch_length_m - 16.5, 13.84, self.pitch_length_m, 54.16, line_color, thickness=1)
+
+        # Goal boxes.
+        self._draw_rect_m(canvas, 0.0, 24.84, 5.5, 43.16, line_color, thickness=1)
+        self._draw_rect_m(canvas, self.pitch_length_m - 5.5, 24.84, self.pitch_length_m, 43.16, line_color, thickness=1)
+
+        # Penalty spots.
+        left_pen = self._world_to_canvas(11.0, self.pitch_width_m / 2.0)
+        right_pen = self._world_to_canvas(self.pitch_length_m - 11.0, self.pitch_width_m / 2.0)
+        cv2.circle(canvas, left_pen, 2, line_color, -1, lineType=cv2.LINE_AA)
+        cv2.circle(canvas, right_pen, 2, line_color, -1, lineType=cv2.LINE_AA)
+
+        return canvas
+
+    def _track_color(self, track: Track) -> Tuple[int, int, int]:
+        if track.cls_name == "Ball":
+            return (245, 245, 245)
+        if track.cls_name == "Referee":
+            return (0, 255, 255)
+        if track.team_id is None:
+            return (200, 200, 200)
+        if track.team_id == 0:
+            return (0, 0, 255)
+        return (255, 0, 0)
+
+    def draw_minimap(self, tracks: List[Track], status_text: Optional[str] = None) -> np.ndarray:
+        canvas = self._base_canvas.copy()
+
+        for track in tracks:
+            if track.pitch_x_m is None or track.pitch_y_m is None:
+                continue
+
+            x_px, y_px = self._world_to_canvas(track.pitch_x_m, track.pitch_y_m)
+            color = self._track_color(track)
+
+            if track.cls_name == "Ball":
+                cv2.circle(canvas, (x_px, y_px), 5, (0, 0, 0), -1, lineType=cv2.LINE_AA)
+                cv2.circle(canvas, (x_px, y_px), 3, color, -1, lineType=cv2.LINE_AA)
+            else:
+                cv2.circle(canvas, (x_px, y_px), 4, color, -1, lineType=cv2.LINE_AA)
+                cv2.circle(canvas, (x_px, y_px), 4, (0, 0, 0), 1, lineType=cv2.LINE_AA)
+
+        if status_text:
+            cv2.putText(
+                canvas,
+                status_text,
+                (8, 18),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.48,
+                (250, 250, 250),
+                1,
+                lineType=cv2.LINE_AA,
+            )
+
+        return canvas
+
+    def overlay(self, frame: np.ndarray, tracks: List[Track], status_text: Optional[str] = None) -> np.ndarray:
+        minimap = self.draw_minimap(tracks=tracks, status_text=status_text)
+        h_map, w_map = minimap.shape[:2]
+        h_frame, w_frame = frame.shape[:2]
+
+        x0 = max((w_frame - w_map) // 2, 0)
+        y0 = max(h_frame - h_map - self.margin_px, 0)
+        if x0 + w_map > w_frame:
+            x0 = max(w_frame - w_map, 0)
+
+        frame[y0:y0 + h_map, x0:x0 + w_map] = minimap
+        cv2.rectangle(frame, (x0, y0), (x0 + w_map, y0 + h_map), (0, 0, 0), 2, lineType=cv2.LINE_AA)
+        return frame

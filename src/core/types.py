@@ -12,6 +12,8 @@ class Detection:
     cls_id: int # class id
     team_id: Optional[int] = None
     team_conf: Optional[float] = None
+    pitch_x_m: Optional[float] = None
+    pitch_y_m: Optional[float] = None
 
 @dataclass
 class Track:
@@ -61,6 +63,28 @@ class Track:
         # assume the bottom of the bbox is the foot position
         x1, y1, x2, y2 = self.bbox
         return ((x1 + x2) / 2.0, float(y2))
+
+    @property
+    def pitch_position_m(self) -> Optional[Tuple[float, float]]:
+        if self.detection.pitch_x_m is None or self.detection.pitch_y_m is None:
+            return None
+        return (self.detection.pitch_x_m, self.detection.pitch_y_m)
+
+    @property
+    def pitch_x_m(self) -> Optional[float]:
+        return self.detection.pitch_x_m
+
+    @pitch_x_m.setter
+    def pitch_x_m(self, value: Optional[float]):
+        object.__setattr__(self.detection, 'pitch_x_m', value)
+
+    @property
+    def pitch_y_m(self) -> Optional[float]:
+        return self.detection.pitch_y_m
+
+    @pitch_y_m.setter
+    def pitch_y_m(self, value: Optional[float]):
+        object.__setattr__(self.detection, 'pitch_y_m', value)
 
 @dataclass
 class FrameData:
