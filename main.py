@@ -12,6 +12,7 @@ from src.io.csv_writer import CsvWriter
 from src.io.minimap_renderer import MinimapRenderer
 from src.analytics.homography import PitchHomography
 from src.analytics.team_assignment import TeamAssigner
+from src.analytics.player_movement import PlayerMovementAnalyzer
 
 
 def main():
@@ -36,6 +37,9 @@ def main():
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     cap.release()
+    if fps <= 0:
+        print("Warning: Could not read FPS from input video. Falling back to 25.0 FPS.")
+        fps = 25.0
     
     video_writer = cv2.VideoWriter(video_out_path, cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h))
 
@@ -79,14 +83,18 @@ def main():
     
     # Team Assigner
     team_assigner = TeamAssigner()
+    movement_analyzer = PlayerMovementAnalyzer(fps=fps, tracked_classes=("Player", "Goalkeeper"))
+    movement_summary_path = str(final_output_dir / "player_movement_summary.csv")
+    last_frame_idx = -1
 
-    with CsvWriter(csv_path) as w:
+    with CsvWriter(csv_path) as csv_writer:
         for frame_data in t.frames(
                 video_path=str(project_root / "assets/classico.mov"),
                 output_path=str(base_output_dir), # Pass parent dir as 'project' to YOLO
                 run_name=run_name, # Pass subdir name as 'name' to YOLO
                 vid_stride=1,
             ):
+            last_frame_idx = frame_data.frame_idx
             
             # Team Assignment Logic
             # 1. Fit Phase: Collect data from first ~60 frames
@@ -111,8 +119,9 @@ def main():
                 keypoints_conf=keypoint_result.conf,
             )
             homography_estimator.project_tracks(frame_data.tracks)
+            movement_analyzer.update(frame_data.frame_idx, frame_data.tracks)
 
-            w.write_frame(
+            csv_writer.write_frame(
                 frame_data.frame_idx,
                 frame_data.tracks,
                 frame_data.width,
@@ -144,6 +153,13 @@ def main():
                     label += f" T{track.team_id}"
                 if track.pitch_x_m is not None and track.pitch_y_m is not None:
                     label += f" ({track.pitch_x_m:.1f},{track.pitch_y_m:.1f})"
+                live_speed_mps = movement_analyzer.get_live_speed_mps(
+                    track_id=track.track_id,
+                    current_frame_idx=frame_data.frame_idx,
+                )
+                if live_speed_mps is not None:
+                    live_speed_kmh = live_speed_mps * 3.6
+                    label += f" v:{live_speed_kmh:.1f}km/h"
                 
                 # Draw bbox
                 cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
@@ -166,6 +182,12 @@ def main():
 
             minimap_renderer.overlay(img, frame_data.tracks, status_text=homography_status)
             video_writer.write(img)
+
+    total_processed_frames = last_frame_idx + 1 if last_frame_idx >= 0 else 0
+    movement_analyzer.write_summary(
+        output_csv_path=movement_summary_path,
+        total_frames=total_processed_frames,
+    )
 
     video_writer.release()
 
