@@ -14,6 +14,8 @@ class HomographyMetrics:
     valid: bool
     estimated_this_frame: bool
     used_fallback: bool
+    status: str
+    reject_reason: str
     num_points: int
     num_inliers: int
     inlier_ratio: float
@@ -31,8 +33,8 @@ class PitchHomography:
         world_points_json: str,
         keypoint_conf_threshold: float = 0.2,
         min_points: int = 6,
-        min_inliers: int = 7,
-        ransac_reproj_threshold_m: float = 1.2,
+        min_inliers: int = 6,
+        ransac_reproj_threshold_m: float = 1.5,
         min_inlier_ratio: float = 0.6,
         min_inlier_x_span_m: float = 8.0,
         min_inlier_y_span_m: float = 20.0,
@@ -58,11 +60,23 @@ class PitchHomography:
         self.max_player_step_m = max_player_step_m
         self.max_ball_step_m = max_ball_step_m
 
+        if self.min_points < 4:
+            raise ValueError(f"min_points must be >= 4, got {self.min_points}")
+        if self.min_inliers < 4:
+            raise ValueError(f"min_inliers must be >= 4, got {self.min_inliers}")
+        if self.min_inliers > self.min_points:
+            raise ValueError(
+                f"Invalid homography config: min_inliers ({self.min_inliers}) "
+                f"cannot be greater than min_points ({self.min_points})"
+            )
+
         self.pitch_length_m, self.pitch_width_m, self.world_keypoints_m = self._load_world_points(self.world_points_json)
 
         self.h_img_to_pitch: Optional[np.ndarray] = None
         self.stale_frames: int = 0
         self.track_position_ema: Dict[int, np.ndarray] = {}
+        self._last_src_pts: np.ndarray = np.zeros((0, 2), dtype=np.float32)
+        self._last_inlier_mask: Optional[np.ndarray] = None
 
     def _load_world_points(self, path: Path) -> Tuple[float, float, np.ndarray]:
         with open(path, "r", encoding="utf-8") as f:
@@ -159,6 +173,8 @@ class PitchHomography:
                 valid=True,
                 estimated_this_frame=metrics.estimated_this_frame,
                 used_fallback=True,
+                status="fallback",
+                reject_reason=metrics.reject_reason,
                 num_points=metrics.num_points,
                 num_inliers=metrics.num_inliers,
                 inlier_ratio=metrics.inlier_ratio,
@@ -172,6 +188,8 @@ class PitchHomography:
             valid=False,
             estimated_this_frame=metrics.estimated_this_frame,
             used_fallback=False,
+            status="invalid",
+            reject_reason=metrics.reject_reason,
             num_points=metrics.num_points,
             num_inliers=metrics.num_inliers,
             inlier_ratio=metrics.inlier_ratio,
@@ -181,6 +199,8 @@ class PitchHomography:
 
     def update(self, keypoints_xy: np.ndarray, keypoints_conf: np.ndarray) -> HomographyMetrics:
         src_pts, dst_pts = self._select_correspondences(keypoints_xy, keypoints_conf)
+        self._last_src_pts = src_pts
+        self._last_inlier_mask = None
         num_points = len(src_pts)
 
         if num_points < self.min_points:
@@ -189,6 +209,8 @@ class PitchHomography:
                     valid=False,
                     estimated_this_frame=False,
                     used_fallback=False,
+                    status="invalid",
+                    reject_reason="low_points",
                     num_points=num_points,
                     num_inliers=0,
                     inlier_ratio=-1.0,
@@ -211,6 +233,8 @@ class PitchHomography:
                     valid=False,
                     estimated_this_frame=False,
                     used_fallback=False,
+                    status="invalid",
+                    reject_reason="find_h_failed",
                     num_points=num_points,
                     num_inliers=0,
                     inlier_ratio=-1.0,
@@ -220,6 +244,7 @@ class PitchHomography:
             )
 
         inlier_mask = mask.ravel().astype(bool)
+        self._last_inlier_mask = inlier_mask
         num_inliers = int(inlier_mask.sum())
         inlier_ratio = float(num_inliers / max(num_points, 1))
         reproj_error_m = self._median_reprojection_error_m(src_pts, dst_pts, h_img_to_pitch, inlier_mask=inlier_mask)
@@ -246,6 +271,8 @@ class PitchHomography:
                 valid=True,
                 estimated_this_frame=True,
                 used_fallback=False,
+                status="fresh",
+                reject_reason="accepted",
                 num_points=num_points,
                 num_inliers=num_inliers,
                 inlier_ratio=inlier_ratio,
@@ -253,11 +280,30 @@ class PitchHomography:
                 stale_frames=self.stale_frames,
             )
 
+        if num_inliers < self.min_inliers:
+            reject_reason = "low_inliers"
+        elif inlier_ratio < self.min_inlier_ratio:
+            reject_reason = "low_inlier_ratio"
+        elif inlier_x_span < self.min_inlier_x_span_m:
+            reject_reason = "low_x_span"
+        elif inlier_y_span < self.min_inlier_y_span_m:
+            reject_reason = "low_y_span"
+        elif reproj_error_m < 0.0:
+            reject_reason = "invalid_reproj"
+        elif reproj_error_m > self.max_reproj_error_m:
+            reject_reason = "high_reproj_error"
+        elif h_delta_m >= 0.0 and h_delta_m > self.max_h_delta_m:
+            reject_reason = "high_h_delta"
+        else:
+            reject_reason = "quality_gate_failed"
+
         return self._fallback_or_fail(
             HomographyMetrics(
                 valid=False,
                 estimated_this_frame=True,
                 used_fallback=False,
+                status="invalid",
+                reject_reason=reject_reason,
                 num_points=num_points,
                 num_inliers=num_inliers,
                 inlier_ratio=inlier_ratio,
@@ -265,6 +311,114 @@ class PitchHomography:
                 stale_frames=self.stale_frames,
             )
         )
+
+    def _draw_world_line_on_image(
+        self,
+        frame: np.ndarray,
+        h_pitch_to_img: np.ndarray,
+        p1_m: Tuple[float, float],
+        p2_m: Tuple[float, float],
+        color: Tuple[int, int, int],
+        thickness: int = 1,
+    ) -> None:
+        world = np.array([[p1_m, p2_m]], dtype=np.float32)
+        img_pts = cv2.perspectiveTransform(world, h_pitch_to_img).reshape(-1, 2)
+        if not np.isfinite(img_pts).all():
+            return
+        if float(np.max(np.abs(img_pts))) > 1e6:
+            return
+        p1 = (int(round(float(img_pts[0, 0]))), int(round(float(img_pts[0, 1]))))
+        p2 = (int(round(float(img_pts[1, 0]))), int(round(float(img_pts[1, 1]))))
+        cv2.line(frame, p1, p2, color, thickness, lineType=cv2.LINE_AA)
+
+    def _draw_projected_pitch_lines(self, frame: np.ndarray) -> None:
+        if self.h_img_to_pitch is None:
+            return
+
+        try:
+            h_pitch_to_img = np.linalg.inv(self.h_img_to_pitch).astype(np.float32)
+        except np.linalg.LinAlgError:
+            return
+
+        line_color = (120, 255, 120)
+        thick_color = (60, 220, 60)
+
+        # Outer boundary.
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (0.0, 0.0), (self.pitch_length_m, 0.0), thick_color, 2)
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (self.pitch_length_m, 0.0), (self.pitch_length_m, self.pitch_width_m), thick_color, 2)
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (self.pitch_length_m, self.pitch_width_m), (0.0, self.pitch_width_m), thick_color, 2)
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (0.0, self.pitch_width_m), (0.0, 0.0), thick_color, 2)
+
+        # Halfway line.
+        self._draw_world_line_on_image(
+            frame,
+            h_pitch_to_img,
+            (self.pitch_length_m / 2.0, 0.0),
+            (self.pitch_length_m / 2.0, self.pitch_width_m),
+            line_color,
+            1,
+        )
+
+        # Penalty boxes.
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (0.0, 13.84), (16.5, 13.84), line_color, 1)
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (16.5, 13.84), (16.5, 54.16), line_color, 1)
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (16.5, 54.16), (0.0, 54.16), line_color, 1)
+
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (self.pitch_length_m, 13.84), (self.pitch_length_m - 16.5, 13.84), line_color, 1)
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (self.pitch_length_m - 16.5, 13.84), (self.pitch_length_m - 16.5, 54.16), line_color, 1)
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (self.pitch_length_m - 16.5, 54.16), (self.pitch_length_m, 54.16), line_color, 1)
+
+        # Goal boxes.
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (0.0, 24.84), (5.5, 24.84), line_color, 1)
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (5.5, 24.84), (5.5, 43.16), line_color, 1)
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (5.5, 43.16), (0.0, 43.16), line_color, 1)
+
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (self.pitch_length_m, 24.84), (self.pitch_length_m - 5.5, 24.84), line_color, 1)
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (self.pitch_length_m - 5.5, 24.84), (self.pitch_length_m - 5.5, 43.16), line_color, 1)
+        self._draw_world_line_on_image(frame, h_pitch_to_img, (self.pitch_length_m - 5.5, 43.16), (self.pitch_length_m, 43.16), line_color, 1)
+
+        # Center circle.
+        angles = np.linspace(0.0, 2.0 * np.pi, 48, endpoint=True)
+        circle_world = np.stack(
+            [
+                self.pitch_length_m / 2.0 + 9.15 * np.cos(angles),
+                self.pitch_width_m / 2.0 + 9.15 * np.sin(angles),
+            ],
+            axis=1,
+        ).astype(np.float32)
+        circle_img = cv2.perspectiveTransform(circle_world.reshape(-1, 1, 2), h_pitch_to_img).reshape(-1, 2)
+        if np.isfinite(circle_img).all():
+            cv2.polylines(
+                frame,
+                [np.round(circle_img).astype(np.int32)],
+                isClosed=True,
+                color=line_color,
+                thickness=1,
+                lineType=cv2.LINE_AA,
+            )
+
+    def draw_debug_overlay(self, frame: np.ndarray, metrics: HomographyMetrics) -> np.ndarray:
+        self._draw_projected_pitch_lines(frame)
+
+        if len(self._last_src_pts):
+            for i, p in enumerate(self._last_src_pts):
+                x, y = int(round(float(p[0]))), int(round(float(p[1])))
+                color = (0, 255, 255)
+                if self._last_inlier_mask is not None and i < len(self._last_inlier_mask):
+                    color = (0, 220, 0) if bool(self._last_inlier_mask[i]) else (0, 0, 220)
+                cv2.circle(frame, (x, y), 3, color, -1, lineType=cv2.LINE_AA)
+
+        reproj_text = f"{metrics.reproj_error_m:.2f}m" if metrics.reproj_error_m >= 0 else "n/a"
+        line1 = f"H {metrics.status} | inl {metrics.num_inliers}/{metrics.num_points} | err {reproj_text}"
+        line2 = f"reason {metrics.reject_reason} | stale {metrics.stale_frames}"
+        (w1, h1), _ = cv2.getTextSize(line1, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
+        (w2, h2), _ = cv2.getTextSize(line2, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
+        box_w = max(w1, w2) + 12
+        box_h = h1 + h2 + 16
+        cv2.rectangle(frame, (8, 8), (8 + box_w, 8 + box_h), (0, 0, 0), -1)
+        cv2.putText(frame, line1, (14, 8 + h1 + 2), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (235, 235, 235), 1, lineType=cv2.LINE_AA)
+        cv2.putText(frame, line2, (14, 8 + h1 + h2 + 8), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (235, 235, 235), 1, lineType=cv2.LINE_AA)
+        return frame
 
     def _project_image_point(self, x: float, y: float) -> Optional[np.ndarray]:
         if self.h_img_to_pitch is None:

@@ -18,6 +18,7 @@ HEADER = [
     "team_id", "team_conf",
     "pitch_x_m", "pitch_y_m", "pitch_point_valid",
     "homography_valid", "homography_used_fallback", "homography_stale_frames",
+    "homography_status", "homography_reject_reason",
     "homography_inlier_ratio", "homography_reproj_error_m",
 ]
 
@@ -38,6 +39,8 @@ class CsvWriter:
         homography_valid: bool = False,
         homography_used_fallback: bool = False,
         homography_stale_frames: int = 0,
+        homography_status: str = "invalid",
+        homography_reject_reason: str = "not_estimated",
         homography_inlier_ratio: Optional[float] = None,
         homography_reproj_error_m: Optional[float] = None,
     ) -> None:
@@ -65,6 +68,8 @@ class CsvWriter:
                 int(homography_valid),
                 int(homography_used_fallback),
                 homography_stale_frames,
+                homography_status,
+                homography_reject_reason,
                 f"{homography_inlier_ratio:.4f}" if homography_inlier_ratio is not None and homography_inlier_ratio >= 0 else -1,
                 f"{homography_reproj_error_m:.4f}" if homography_reproj_error_m is not None and homography_reproj_error_m >= 0 else -1,
             ])

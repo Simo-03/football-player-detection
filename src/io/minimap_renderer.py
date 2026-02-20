@@ -136,10 +136,10 @@ class MinimapRenderer:
         h_map, w_map = minimap.shape[:2]
         h_frame, w_frame = frame.shape[:2]
 
-        x0 = max(w_frame - w_map - self.margin_px, 0)
-        y0 = self.margin_px
-        if y0 + h_map > h_frame:
-            y0 = max(h_frame - h_map, 0)
+        x0 = max((w_frame - w_map) // 2, 0)
+        y0 = max(h_frame - h_map - self.margin_px, 0)
+        if x0 + w_map > w_frame:
+            x0 = max(w_frame - w_map, 0)
 
         frame[y0:y0 + h_map, x0:x0 + w_map] = minimap
         cv2.rectangle(frame, (x0, y0), (x0 + w_map, y0 + h_map), (0, 0, 0), 2, lineType=cv2.LINE_AA)

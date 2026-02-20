@@ -16,6 +16,7 @@ from src.analytics.team_assignment import TeamAssigner
 
 def main():
     project_root = Path(__file__).resolve().parent
+    render_homography_debug = True
     
     # Define the base output directory for YOLO project
     base_output_dir = project_root / "outputs/video_tracking"
@@ -55,8 +56,8 @@ def main():
         world_points_json=str(project_root / "configs/pitch_kpts32_world.json"),
         keypoint_conf_threshold=0.2,
         min_points=6,
-        min_inliers=7,
-        ransac_reproj_threshold_m=1.2,
+        min_inliers=6,
+        ransac_reproj_threshold_m=1.5,
         min_inlier_ratio=0.6,
         min_inlier_x_span_m=8.0,
         min_inlier_y_span_m=20.0,
@@ -119,6 +120,8 @@ def main():
                 homography_valid=homography_metrics.valid,
                 homography_used_fallback=homography_metrics.used_fallback,
                 homography_stale_frames=homography_metrics.stale_frames,
+                homography_status=homography_metrics.status,
+                homography_reject_reason=homography_metrics.reject_reason,
                 homography_inlier_ratio=homography_metrics.inlier_ratio,
                 homography_reproj_error_m=homography_metrics.reproj_error_m,
             )
@@ -152,11 +155,14 @@ def main():
             
             if homography_metrics.valid:
                 if homography_metrics.used_fallback:
-                    homography_status = f"H: fallback ({homography_metrics.stale_frames})"
+                    homography_status = f"H: fallback {homography_metrics.stale_frames} ({homography_metrics.reject_reason})"
                 else:
                     homography_status = f"H: inl {homography_metrics.inlier_ratio:.2f} err {homography_metrics.reproj_error_m:.2f}m"
             else:
-                homography_status = "H: unavailable"
+                homography_status = f"H: invalid ({homography_metrics.reject_reason})"
+
+            if render_homography_debug:
+                homography_estimator.draw_debug_overlay(img, homography_metrics)
 
             minimap_renderer.overlay(img, frame_data.tracks, status_text=homography_status)
             video_writer.write(img)
