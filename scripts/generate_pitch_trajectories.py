@@ -102,6 +102,8 @@ def _build_track_data(
     width_px: int,
     height_px: int,
     min_points: int,
+    min_reliable_frames: int,
+    max_gap_frames: int,
 ) -> pd.DataFrame:
     rows = []
     for track_id, g in df.groupby("track_id", sort=True):
@@ -116,13 +118,15 @@ def _build_track_data(
         if len(xs) == 0:
             continue
 
-        # Distance in meters from consecutive projected points.
+        frames_seen = int(d["frame"].nunique())
+
+        # Distance in meters from local consecutive projected points only.
         dist_m = 0.0
         if len(xs) >= 2:
             d_frames = np.diff(frames)
             dx = np.diff(xs)
             dy = np.diff(ys)
-            good = d_frames > 0
+            good = (d_frames >= 1) & (d_frames <= max_gap_frames)
             if np.any(good):
                 dist_m = float(np.hypot(dx[good], dy[good]).sum())
 
@@ -154,6 +158,8 @@ def _build_track_data(
                 "cls_name": cls_name,
                 "distance_m": dist_m,
                 "num_points": int(len(dedup_pts)),
+                "frames_seen": frames_seen,
+                "is_reliable": int(frames_seen >= min_reliable_frames),
                 "polyline": dedup_pts,
             }
         )
@@ -242,7 +248,9 @@ def _render_topk_view(
     line_thickness: int,
     top_k: int,
 ) -> Tuple[Path, pd.DataFrame]:
-    d = track_data.sort_values("distance_m", ascending=False).head(top_k).copy()
+    reliable = track_data[track_data["is_reliable"] == 1].copy()
+    source = reliable if not reliable.empty else track_data
+    d = source.sort_values("distance_m", ascending=False).head(top_k).copy()
 
     palette = [
         (0, 255, 255),   # yellow
@@ -258,7 +266,8 @@ def _render_topk_view(
         return palette[idx % len(palette)]
 
     img = _draw_polylines(base=base, tracks=d, color_fn=color_fn, line_thickness=line_thickness)
-    img = _draw_header(img, f"Top-{top_k} Distance Trajectories")
+    qualifier = "reliable" if source is reliable else "all"
+    img = _draw_header(img, f"Top-{top_k} Distance Trajectories ({qualifier})")
 
     y = 56
     for i, (_, r) in enumerate(d.iterrows(), start=1):
@@ -341,6 +350,18 @@ def main() -> None:
         default=8,
         help="Minimum polyline points per track to include (default: 8)",
     )
+    parser.add_argument(
+        "--min-reliable-frames",
+        type=int,
+        default=25,
+        help="Tracks below this frame count are marked unreliable for ranking (default: 25)",
+    )
+    parser.add_argument(
+        "--max-gap-frames",
+        type=int,
+        default=1,
+        help="Distance ranking uses only segments with frame gap <= this value (default: 1)",
+    )
     args = parser.parse_args()
 
     if args.top_k <= 0:
@@ -349,6 +370,10 @@ def main() -> None:
         raise ValueError(f"--line-thickness must be > 0, got {args.line_thickness}")
     if args.min_points <= 1:
         raise ValueError(f"--min-points must be > 1, got {args.min_points}")
+    if args.min_reliable_frames <= 0:
+        raise ValueError(f"--min-reliable-frames must be > 0, got {args.min_reliable_frames}")
+    if args.max_gap_frames <= 0:
+        raise ValueError(f"--max-gap-frames must be > 0, got {args.max_gap_frames}")
 
     tracks_path = Path(args.tracks)
     if not tracks_path.exists():
@@ -382,6 +407,8 @@ def main() -> None:
         width_px=args.width,
         height_px=args.height,
         min_points=args.min_points,
+        min_reliable_frames=args.min_reliable_frames,
+        max_gap_frames=args.max_gap_frames,
     )
     if track_data.empty:
         raise ValueError("No tracks left after filtering. Try lowering --min-points or checking input data.")
