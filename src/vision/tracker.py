@@ -1,4 +1,3 @@
-
 from ultralytics import YOLO
 from typing import Dict, Iterator, List
 from src.core.types import Detection, Track, FrameData
@@ -29,41 +28,47 @@ class Tracker:
         self.conf_player = conf_player
 
     def track_video(
-        self, 
-        video_path: str, 
-        output_path: str,
-        run_name: str,
-        vid_stride: int = 1
-        ) -> Iterator:
+        self,
+        video_path: str,
+        output_path: str | None = None,
+        run_name: str | None = None,
+        vid_stride: int = 1,
+        save: bool = False,
+    ) -> Iterator:
         """
-        Track video using the model and save the results to the output path.
+        Track video using the model.
 
         Args:
             video_path: Path to the video file.
-            output_path: Path to the output directory.
-            run_name: Name of the run.
+            output_path: Path to the output directory when ``save`` is True.
+            run_name: Name of the run when ``save`` is True.
             vid_stride: Video stride.
+            save: Whether to persist Ultralytics tracking outputs.
 
         Returns:
             Iterator of results.
         """
         base_conf = min(self.conf_ball, self.conf_player)
-        return self.model.track(
-            source=video_path,
-            device=self.device,
-            imgsz=self.image_size,
-            conf=base_conf,
-            iou=self.iou_thresh,
-            tracker=self.tracker_cfg,
-            vid_stride=vid_stride,
-            project=output_path,
-            name=run_name,
-            save=True,
-            exist_ok=True,
-            stream=True,
-            persist=True,
-            verbose=False,
-        )
+        track_kwargs = {
+            "source": video_path,
+            "device": self.device,
+            "imgsz": self.image_size,
+            "conf": base_conf,
+            "iou": self.iou_thresh,
+            "tracker": self.tracker_cfg,
+            "vid_stride": vid_stride,
+            "save": save,
+            "stream": True,
+            "persist": True,
+            "verbose": False,
+        }
+        if save:
+            if not output_path:
+                raise ValueError("output_path is required when save=True")
+            track_kwargs["project"] = output_path
+            track_kwargs["name"] = run_name or "tracking"
+            track_kwargs["exist_ok"] = True
+        return self.model.track(**track_kwargs)
 
     def to_tracks(self, result: Iterator) -> List[Track]:
         """
@@ -119,20 +124,34 @@ class Tracker:
 
         return tracks
                 
-    def frames(self, video_path: str, output_path: str, run_name: str, vid_stride: int = 1) -> Iterator[FrameData]:
+    def frames(
+        self,
+        video_path: str,
+        output_path: str | None = None,
+        run_name: str | None = None,
+        vid_stride: int = 1,
+        save: bool = False,
+    ) -> Iterator[FrameData]:
         """
-        Track video using the model and save the results to the output path.
+        Track video and yield frame-level tracking results.
 
         Args:
             video_path: Path to the video file.
-            output_path: Path to the output directory.
-            run_name: Name of the run.
+            output_path: Path to the output directory when ``save`` is True.
+            run_name: Name of the run when ``save`` is True.
             vid_stride: Video stride.
+            save: Whether to persist Ultralytics tracking outputs.
 
         Returns:
             Iterator of FrameData.
         """
-        results = self.track_video(video_path, output_path, run_name, vid_stride)
+        results = self.track_video(
+            video_path=video_path,
+            output_path=output_path,
+            run_name=run_name,
+            vid_stride=vid_stride,
+            save=save,
+        )
         for frame_idx, r in enumerate(results, start=1):
             tracks = self.to_tracks(r)
             h, w = r.orig_img.shape[:2]

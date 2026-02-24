@@ -1,195 +1,385 @@
+import argparse
 from pathlib import Path
-import sys
+
 import cv2
 
-# Add project root to sys.path
-project_root = Path(__file__).resolve().parent
-sys.path.append(str(project_root))
-
-from src.vision.tracker import Tracker
-from src.vision.pitch_keypoint_detector import PitchKeypointDetector
-from src.io.csv_writer import CsvWriter
-from src.io.minimap_renderer import MinimapRenderer
-from src.analytics.homography import PitchHomography
-from src.analytics.team_assignment import TeamAssigner
-from src.analytics.player_movement import PlayerMovementAnalyzer
+PROJECT_ROOT = Path(__file__).resolve().parent
 
 
-def main():
-    project_root = Path(__file__).resolve().parent
-    render_homography_debug = True
-    
-    # Define the base output directory for YOLO project
-    base_output_dir = project_root / "outputs/video_tracking"
-    run_name = "botsort_test"
-    
-    # The actual directory where files will be saved is base_output_dir / run_name
-    final_output_dir = base_output_dir / run_name
-    final_output_dir.mkdir(parents=True, exist_ok=True)
-    
-    csv_path = str(final_output_dir / "tracks.csv")
+DEFAULT_TRACKER_WEIGHTS = "models/best_players_gk_ball_960_s_e502.pt"
+DEFAULT_PITCH_WEIGHTS = "models/pitch_kpts32_y8s_e200.pt"
+DEFAULT_TRACKER_CFG = "configs/botsort.yaml"
+DEFAULT_WORLD_POINTS_JSON = "configs/pitch_kpts32_world.json"
+HOMOGRAPHY_PROFILES = {
+    "strict": {
+        "keypoint_conf_threshold": 0.2,
+        "min_points": 6,
+        "min_inliers": 6,
+        "ransac_reproj_threshold_m": 1.5,
+        "min_inlier_ratio": 0.6,
+        "min_inlier_x_span_m": 8.0,
+        "min_inlier_y_span_m": 20.0,
+        "max_reproj_error_m": 1.5,
+        "max_h_delta_m": 6.0,
+    },
+    "relaxed": {
+        "keypoint_conf_threshold": 0.15,
+        "min_points": 5,
+        "min_inliers": 5,
+        "ransac_reproj_threshold_m": 2.0,
+        "min_inlier_ratio": 0.45,
+        "min_inlier_x_span_m": 5.0,
+        "min_inlier_y_span_m": 10.0,
+        "max_reproj_error_m": 2.5,
+        "max_h_delta_m": 9.0,
+    },
+}
 
-    # Video Writer
-    video_out_path = str(final_output_dir / "tracking.mp4")
-    # Get video properties from the first frame or open cap
-    cap = cv2.VideoCapture(str(project_root / "assets/classico.mov"))
+
+def resolve_path(path_value: str, project_root: Path) -> Path:
+    path = Path(path_value).expanduser()
+    if not path.is_absolute():
+        path = project_root / path
+    return path
+
+
+def require_file(path: Path, label: str) -> None:
+    if not path.is_file():
+        raise FileNotFoundError(f"{label} not found: {path}")
+
+
+def read_video_metadata(video_path: Path) -> tuple[float, int, int]:
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"Could not open video: {video_path}")
     fps = cap.get(cv2.CAP_PROP_FPS)
-    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     cap.release()
+
+    if width <= 0 or height <= 0:
+        raise RuntimeError(f"Could not read video dimensions from: {video_path}")
     if fps <= 0:
         print("Warning: Could not read FPS from input video. Falling back to 25.0 FPS.")
         fps = 25.0
-    
-    video_writer = cv2.VideoWriter(video_out_path, cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h))
+    return fps, width, height
 
-    t = Tracker(
-        weights=str(project_root / "models/best_players_gk_ball_960_s_e502.pt"),
-        tracker_cfg=str(project_root / "configs/botsort.yaml"),
-        device="mps",
+
+def build_parser(project_root: Path) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Football tracking pipeline with optional rendering and configurable input/output paths."
+    )
+    parser.add_argument("--video", required=True, help="Path to input video (required).")
+    parser.add_argument(
+        "--output-dir",
+        default=str(project_root / "outputs/video_tracking"),
+        help="Base directory for run outputs (default: outputs/video_tracking).",
+    )
+    parser.add_argument(
+        "--run-name",
+        default=None,
+        help="Run folder name under --output-dir (default: input video filename without extension).",
+    )
+    parser.add_argument(
+        "--output-video",
+        default=None,
+        help="Optional rendered tracking video path. If omitted, no rendered video is written.",
+    )
+    parser.add_argument(
+        "--save-yolo-video",
+        action="store_true",
+        help="Save Ultralytics tracker artifacts under --output-dir/--run-name (default: disabled).",
+    )
+    parser.add_argument(
+        "--tracks-csv",
+        default=None,
+        help="Optional tracks CSV path (default: <output-dir>/<run-name>/tracks.csv).",
+    )
+    parser.add_argument(
+        "--movement-summary-csv",
+        default=None,
+        help="Optional movement summary CSV path (default: <output-dir>/<run-name>/player_movement_summary.csv).",
+    )
+    parser.add_argument(
+        "--tracker-weights",
+        default=str(project_root / DEFAULT_TRACKER_WEIGHTS),
+        help="Path to tracker model weights.",
+    )
+    parser.add_argument(
+        "--pitch-weights",
+        default=str(project_root / DEFAULT_PITCH_WEIGHTS),
+        help="Path to pitch keypoint model weights.",
+    )
+    parser.add_argument(
+        "--tracker-cfg",
+        default=str(project_root / DEFAULT_TRACKER_CFG),
+        help="Path to tracker config file.",
+    )
+    parser.add_argument(
+        "--world-points-json",
+        default=str(project_root / DEFAULT_WORLD_POINTS_JSON),
+        help="Path to pitch keypoints world-coordinates JSON.",
+    )
+    parser.add_argument("--device", default="mps", help="Device for tracker model (default: mps).")
+    parser.add_argument("--pitch-device", default="cpu", help="Device for pitch keypoint model (default: cpu).")
+    parser.add_argument("--vid-stride", type=int, default=1, help="Process every Nth frame (default: 1).")
+    parser.add_argument(
+        "--homography-profile",
+        choices=sorted(HOMOGRAPHY_PROFILES.keys()),
+        default="strict",
+        help="Homography quality-gate profile. Use 'relaxed' for harder camera angles.",
+    )
+    parser.add_argument(
+        "--world-transform-mode",
+        choices=["auto", "identity", "mirror_x", "mirror_y", "mirror_xy"],
+        default="auto",
+        help="World-point transform for homography. 'auto' tries mirrored variants and picks the best.",
+    )
+    parser.add_argument(
+        "--disable-homography",
+        action="store_true",
+        help="Disable pitch projection/minimap coordinates (keeps raw tracking only).",
+    )
+    parser.add_argument(
+        "--disable-team-assignment",
+        action="store_true",
+        help="Disable team color clustering and team labels.",
+    )
+    parser.add_argument(
+        "--render-homography-debug",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable/disable homography debug overlay in --output-video (default: enabled).",
+    )
+    return parser
+
+
+def main() -> None:
+    args = build_parser(PROJECT_ROOT).parse_args()
+
+    if args.vid_stride < 1:
+        raise ValueError("--vid-stride must be >= 1")
+
+    from src.analytics.homography import HomographyMetrics, PitchHomography
+    from src.analytics.player_movement import PlayerMovementAnalyzer
+    from src.analytics.team_assignment import TeamAssigner
+    from src.io.csv_writer import CsvWriter
+    from src.io.minimap_renderer import MinimapRenderer
+    from src.vision.pitch_keypoint_detector import PitchKeypointDetector
+    from src.vision.tracker import Tracker
+
+    video_path = resolve_path(args.video, PROJECT_ROOT)
+    tracker_weights = resolve_path(args.tracker_weights, PROJECT_ROOT)
+    pitch_weights = resolve_path(args.pitch_weights, PROJECT_ROOT)
+    tracker_cfg = resolve_path(args.tracker_cfg, PROJECT_ROOT)
+    world_points_json = resolve_path(args.world_points_json, PROJECT_ROOT)
+
+    require_file(video_path, "Input video")
+    require_file(tracker_weights, "Tracker weights")
+    require_file(tracker_cfg, "Tracker config")
+    if not args.disable_homography:
+        require_file(pitch_weights, "Pitch keypoint weights")
+        require_file(world_points_json, "World-points JSON")
+
+    output_dir = resolve_path(args.output_dir, PROJECT_ROOT)
+    run_name = args.run_name or video_path.stem
+    run_output_dir = output_dir / run_name
+    run_output_dir.mkdir(parents=True, exist_ok=True)
+
+    tracks_csv_path = (
+        resolve_path(args.tracks_csv, PROJECT_ROOT)
+        if args.tracks_csv
+        else run_output_dir / "tracks.csv"
+    )
+    tracks_csv_path.parent.mkdir(parents=True, exist_ok=True)
+
+    movement_summary_path = (
+        resolve_path(args.movement_summary_csv, PROJECT_ROOT)
+        if args.movement_summary_csv
+        else run_output_dir / "player_movement_summary.csv"
+    )
+    movement_summary_path.parent.mkdir(parents=True, exist_ok=True)
+
+    output_video_path = resolve_path(args.output_video, PROJECT_ROOT) if args.output_video else None
+    if output_video_path is not None:
+        output_video_path.parent.mkdir(parents=True, exist_ok=True)
+
+    fps, width, height = read_video_metadata(video_path)
+    video_writer = None
+    if output_video_path is not None:
+        video_writer = cv2.VideoWriter(
+            str(output_video_path),
+            cv2.VideoWriter_fourcc(*"mp4v"),
+            fps,
+            (width, height),
+        )
+        if not video_writer.isOpened():
+            raise RuntimeError(f"Could not open output video for writing: {output_video_path}")
+
+    tracker = Tracker(
+        weights=str(tracker_weights),
+        tracker_cfg=str(tracker_cfg),
+        device=args.device,
     )
 
-    pitch_detector = PitchKeypointDetector(
-        weights=str(project_root / "models/pitch_kpts32_y8s_960_e1502.pt"),
-        device="cpu",
-        image_size=960,
-        num_keypoints=32,
-    )
+    homography_profile_cfg = HOMOGRAPHY_PROFILES[args.homography_profile]
+    pitch_detector = None
+    homography_estimator = None
+    if not args.disable_homography:
+        pitch_detector = PitchKeypointDetector(
+            weights=str(pitch_weights),
+            device=args.pitch_device,
+            image_size=960,
+            num_keypoints=32,
+        )
+        homography_estimator = PitchHomography(
+            world_points_json=str(world_points_json),
+            world_transform_mode=args.world_transform_mode,
+            keypoint_conf_threshold=homography_profile_cfg["keypoint_conf_threshold"],
+            min_points=homography_profile_cfg["min_points"],
+            min_inliers=homography_profile_cfg["min_inliers"],
+            ransac_reproj_threshold_m=homography_profile_cfg["ransac_reproj_threshold_m"],
+            min_inlier_ratio=homography_profile_cfg["min_inlier_ratio"],
+            min_inlier_x_span_m=homography_profile_cfg["min_inlier_x_span_m"],
+            min_inlier_y_span_m=homography_profile_cfg["min_inlier_y_span_m"],
+            max_reproj_error_m=homography_profile_cfg["max_reproj_error_m"],
+            max_h_delta_m=homography_profile_cfg["max_h_delta_m"],
+            max_stale_frames=15,
+            position_smoothing_alpha=0.7,
+            max_player_step_m=3.0,
+            max_ball_step_m=6.0,
+        )
 
-    homography_estimator = PitchHomography(
-        world_points_json=str(project_root / "configs/pitch_kpts32_world.json"),
-        keypoint_conf_threshold=0.2,
-        min_points=6,
-        min_inliers=6,
-        ransac_reproj_threshold_m=1.5,
-        min_inlier_ratio=0.6,
-        min_inlier_x_span_m=8.0,
-        min_inlier_y_span_m=20.0,
-        max_reproj_error_m=1.5,
-        max_h_delta_m=6.0,
-        max_stale_frames=15,
-        position_smoothing_alpha=0.7,
-        max_player_step_m=3.0,
-        max_ball_step_m=6.0,
-    )
-
+    pitch_length_m = homography_estimator.pitch_length_m if homography_estimator is not None else 105.0
+    pitch_width_m = homography_estimator.pitch_width_m if homography_estimator is not None else 68.0
     minimap_renderer = MinimapRenderer(
-        pitch_length_m=homography_estimator.pitch_length_m,
-        pitch_width_m=homography_estimator.pitch_width_m,
+        pitch_length_m=pitch_length_m,
+        pitch_width_m=pitch_width_m,
         minimap_width_px=360,
         minimap_height_px=232,
         margin_px=20,
     )
-    
-    # Team Assigner
     team_assigner = TeamAssigner()
     movement_analyzer = PlayerMovementAnalyzer(fps=fps, tracked_classes=("Player", "Goalkeeper"))
-    movement_summary_path = str(final_output_dir / "player_movement_summary.csv")
+
     last_frame_idx = -1
 
-    with CsvWriter(csv_path) as csv_writer:
-        for frame_data in t.frames(
-                video_path=str(project_root / "assets/classico.mov"),
-                output_path=str(base_output_dir), # Pass parent dir as 'project' to YOLO
-                run_name=run_name, # Pass subdir name as 'name' to YOLO
-                vid_stride=1,
+    try:
+        with CsvWriter(str(tracks_csv_path)) as csv_writer:
+            for frame_data in tracker.frames(
+                video_path=str(video_path),
+                output_path=str(output_dir) if args.save_yolo_video else None,
+                run_name=run_name,
+                vid_stride=args.vid_stride,
+                save=args.save_yolo_video,
             ):
-            last_frame_idx = frame_data.frame_idx
-            
-            # Team Assignment Logic
-            # 1. Fit Phase: Collect data from first ~60 frames
-            if frame_data.frame_idx <= 60:
-                if frame_data.frame_idx % 5 == 0: # Downsample for diversity
-                    team_assigner.fit(frame_data.tracks, frame_data.img)
-            
-            # 2. Train Phase: At frame 61 (or after fitting buffer is full)
-            if frame_data.frame_idx == 61:
-                team_assigner.train_model()
+                last_frame_idx = frame_data.frame_idx
 
-            # 3. Predict Phase: Assign teams
-            # We can predict even during fitting if we want, but it might be noisy. 
-            # Or we can backfill later. For a causal pipeline, we predict once trained.
-            if frame_data.frame_idx > 60:
-                team_assigner.predict(frame_data.img, frame_data.tracks)
-            
-            # Homography Update + Projection
-            keypoint_result = pitch_detector.detect(frame_data.img)
-            homography_metrics = homography_estimator.update(
-                keypoints_xy=keypoint_result.xy,
-                keypoints_conf=keypoint_result.conf,
-            )
-            homography_estimator.project_tracks(frame_data.tracks)
-            movement_analyzer.update(frame_data.frame_idx, frame_data.tracks)
+                if not args.disable_team_assignment:
+                    if frame_data.frame_idx <= 60 and frame_data.frame_idx % 5 == 0:
+                        team_assigner.fit(frame_data.tracks, frame_data.img)
+                    if frame_data.frame_idx == 61:
+                        team_assigner.train_model()
+                    if frame_data.frame_idx > 60:
+                        team_assigner.predict(frame_data.img, frame_data.tracks)
 
-            csv_writer.write_frame(
-                frame_data.frame_idx,
-                frame_data.tracks,
-                frame_data.width,
-                frame_data.height,
-                homography_valid=homography_metrics.valid,
-                homography_used_fallback=homography_metrics.used_fallback,
-                homography_stale_frames=homography_metrics.stale_frames,
-                homography_status=homography_metrics.status,
-                homography_reject_reason=homography_metrics.reject_reason,
-                homography_inlier_ratio=homography_metrics.inlier_ratio,
-                homography_reproj_error_m=homography_metrics.reproj_error_m,
-            )
-
-            # Visualization
-            img = frame_data.img.copy()
-            for track in frame_data.tracks:
-                x1, y1, x2, y2 = track.bbox
-                
-                # Default color (white)
-                color = (255, 255, 255)
-                label = f"{track.track_id} {track.cls_name}"
-                
-                if track.team_id is not None:
-                    # Team 0: Red, Team 1: Blue
-                    if track.team_id == 0:
-                        color = (0, 0, 255) # Red
-                    else:
-                        color = (255, 0, 0) # Blue
-                    label += f" T{track.team_id}"
-                if track.pitch_x_m is not None and track.pitch_y_m is not None:
-                    label += f" ({track.pitch_x_m:.1f},{track.pitch_y_m:.1f})"
-                live_speed_mps = movement_analyzer.get_live_speed_mps(
-                    track_id=track.track_id,
-                    current_frame_idx=frame_data.frame_idx,
-                )
-                if live_speed_mps is not None:
-                    live_speed_kmh = live_speed_mps * 3.6
-                    label += f" v:{live_speed_kmh:.1f}km/h"
-                
-                # Draw bbox
-                cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
-                
-                # Draw label background
-                (lw, lh), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-                cv2.rectangle(img, (x1, y1 - lh - 5), (x1 + lw, y1), color, -1)
-                cv2.putText(img, label, (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-            
-            if homography_metrics.valid:
-                if homography_metrics.used_fallback:
-                    homography_status = f"H: fallback {homography_metrics.stale_frames} ({homography_metrics.reject_reason})"
+                if args.disable_homography:
+                    for track in frame_data.tracks:
+                        track.pitch_x_m = None
+                        track.pitch_y_m = None
+                    homography_metrics = HomographyMetrics(
+                        valid=False,
+                        estimated_this_frame=False,
+                        used_fallback=False,
+                        status="disabled",
+                        reject_reason="disabled",
+                        num_points=0,
+                        num_inliers=0,
+                        inlier_ratio=-1.0,
+                        reproj_error_m=-1.0,
+                        stale_frames=0,
+                    )
                 else:
-                    homography_status = f"H: inl {homography_metrics.inlier_ratio:.2f} err {homography_metrics.reproj_error_m:.2f}m"
-            else:
-                homography_status = f"H: invalid ({homography_metrics.reject_reason})"
+                    assert pitch_detector is not None
+                    assert homography_estimator is not None
+                    keypoint_result = pitch_detector.detect(frame_data.img)
+                    homography_metrics = homography_estimator.update(
+                        keypoints_xy=keypoint_result.xy,
+                        keypoints_conf=keypoint_result.conf,
+                    )
+                    homography_estimator.project_tracks(frame_data.tracks)
+                movement_analyzer.update(frame_data.frame_idx, frame_data.tracks)
 
-            if render_homography_debug:
-                homography_estimator.draw_debug_overlay(img, homography_metrics)
+                csv_writer.write_frame(
+                    frame_data.frame_idx,
+                    frame_data.tracks,
+                    frame_data.width,
+                    frame_data.height,
+                    homography_valid=homography_metrics.valid,
+                    homography_used_fallback=homography_metrics.used_fallback,
+                    homography_stale_frames=homography_metrics.stale_frames,
+                    homography_status=homography_metrics.status,
+                    homography_reject_reason=homography_metrics.reject_reason,
+                    homography_inlier_ratio=homography_metrics.inlier_ratio,
+                    homography_reproj_error_m=homography_metrics.reproj_error_m,
+                )
 
-            minimap_renderer.overlay(img, frame_data.tracks, status_text=homography_status)
-            video_writer.write(img)
+                if video_writer is None:
+                    continue
+
+                img = frame_data.img.copy()
+                for track in frame_data.tracks:
+                    x1, y1, x2, y2 = track.bbox
+                    color = (255, 255, 255)
+                    label = f"{track.track_id} {track.cls_name}"
+
+                    if track.team_id is not None:
+                        color = (0, 0, 255) if track.team_id == 0 else (255, 0, 0)
+                        label += f" T{track.team_id}"
+                    if track.pitch_x_m is not None and track.pitch_y_m is not None:
+                        label += f" ({track.pitch_x_m:.1f},{track.pitch_y_m:.1f})"
+
+                    live_speed_mps = movement_analyzer.get_live_speed_mps(
+                        track_id=track.track_id,
+                        current_frame_idx=frame_data.frame_idx,
+                    )
+                    if live_speed_mps is not None:
+                        label += f" v:{(live_speed_mps * 3.6):.1f}km/h"
+
+                    cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
+                    (label_w, label_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+                    cv2.rectangle(img, (x1, y1 - label_h - 5), (x1 + label_w, y1), color, -1)
+                    cv2.putText(img, label, (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+
+                if homography_metrics.valid:
+                    if homography_metrics.used_fallback:
+                        status_text = (
+                            f"H: fallback {homography_metrics.stale_frames} "
+                            f"({homography_metrics.reject_reason})"
+                        )
+                    else:
+                        status_text = (
+                            f"H: inl {homography_metrics.inlier_ratio:.2f} "
+                            f"err {homography_metrics.reproj_error_m:.2f}m"
+                        )
+                else:
+                    status_text = f"H: invalid ({homography_metrics.reject_reason})"
+
+                if args.render_homography_debug and homography_estimator is not None:
+                    homography_estimator.draw_debug_overlay(img, homography_metrics)
+
+                minimap_renderer.overlay(img, frame_data.tracks, status_text=status_text)
+                video_writer.write(img)
+    finally:
+        if video_writer is not None:
+            video_writer.release()
 
     total_processed_frames = last_frame_idx + 1 if last_frame_idx >= 0 else 0
     movement_analyzer.write_summary(
-        output_csv_path=movement_summary_path,
+        output_csv_path=str(movement_summary_path),
         total_frames=total_processed_frames,
     )
 
-    video_writer.release()
 
 if __name__ == "__main__":
     main()

@@ -31,13 +31,14 @@ class PitchHomography:
     def __init__(
         self,
         world_points_json: str,
+        world_transform_mode: str = "auto",
         keypoint_conf_threshold: float = 0.2,
         min_points: int = 6,
         min_inliers: int = 6,
         ransac_reproj_threshold_m: float = 1.5,
-        min_inlier_ratio: float = 0.6,
+        min_inlier_ratio: float = 0.30,
         min_inlier_x_span_m: float = 8.0,
-        min_inlier_y_span_m: float = 20.0,
+        min_inlier_y_span_m: float = 10.0,
         max_reproj_error_m: float = 1.5,
         max_h_delta_m: float = 6.0,
         max_stale_frames: int = 15,
@@ -59,6 +60,7 @@ class PitchHomography:
         self.position_smoothing_alpha = position_smoothing_alpha
         self.max_player_step_m = max_player_step_m
         self.max_ball_step_m = max_ball_step_m
+        self.world_transform_mode = world_transform_mode
 
         if self.min_points < 4:
             raise ValueError(f"min_points must be >= 4, got {self.min_points}")
@@ -69,6 +71,12 @@ class PitchHomography:
                 f"Invalid homography config: min_inliers ({self.min_inliers}) "
                 f"cannot be greater than min_points ({self.min_points})"
             )
+        valid_modes = {"identity", "mirror_x", "mirror_y", "mirror_xy", "auto"}
+        if self.world_transform_mode not in valid_modes:
+            raise ValueError(
+                f"Invalid world_transform_mode '{self.world_transform_mode}'. "
+                f"Expected one of: {', '.join(sorted(valid_modes))}"
+            )
 
         self.pitch_length_m, self.pitch_width_m, self.world_keypoints_m = self._load_world_points(self.world_points_json)
 
@@ -77,6 +85,7 @@ class PitchHomography:
         self.track_position_ema: Dict[int, np.ndarray] = {}
         self._last_src_pts: np.ndarray = np.zeros((0, 2), dtype=np.float32)
         self._last_inlier_mask: Optional[np.ndarray] = None
+        self._active_world_transform: str = "identity"
 
     def _load_world_points(self, path: Path) -> Tuple[float, float, np.ndarray]:
         with open(path, "r", encoding="utf-8") as f:
@@ -131,6 +140,22 @@ class PitchHomography:
         src_pts = xy[idxs].astype(np.float32)
         dst_pts = self.world_keypoints_m[idxs].astype(np.float32)
         return src_pts, dst_pts
+
+    def _candidate_world_transforms(self) -> List[str]:
+        all_modes = ["identity", "mirror_x", "mirror_y", "mirror_xy"]
+        if self.world_transform_mode != "auto":
+            return [self.world_transform_mode]
+        if self._active_world_transform in all_modes:
+            return [self._active_world_transform] + [m for m in all_modes if m != self._active_world_transform]
+        return all_modes
+
+    def _transform_world_points(self, points: np.ndarray, mode: str) -> np.ndarray:
+        transformed = points.copy()
+        if mode in ("mirror_x", "mirror_xy"):
+            transformed[:, 0] = self.pitch_length_m - transformed[:, 0]
+        if mode in ("mirror_y", "mirror_xy"):
+            transformed[:, 1] = self.pitch_width_m - transformed[:, 1]
+        return transformed
 
     def _median_reprojection_error_m(
         self,
@@ -219,83 +244,155 @@ class PitchHomography:
                 )
             )
 
-        h_img_to_pitch, mask = cv2.findHomography(
-            srcPoints=src_pts,
-            dstPoints=dst_pts,
-            method=cv2.RANSAC,
-            # dst_pts are in pitch meters, so this threshold is also in meters.
-            ransacReprojThreshold=self.ransac_reproj_threshold_m,
-        )
-
-        if h_img_to_pitch is None or mask is None:
-            return self._fallback_or_fail(
-                HomographyMetrics(
-                    valid=False,
-                    estimated_this_frame=False,
-                    used_fallback=False,
-                    status="invalid",
-                    reject_reason="find_h_failed",
-                    num_points=num_points,
-                    num_inliers=0,
-                    inlier_ratio=-1.0,
-                    reproj_error_m=-1.0,
-                    stale_frames=self.stale_frames,
-                )
+        candidates: List[Dict[str, object]] = []
+        for transform_mode in self._candidate_world_transforms():
+            transformed_dst_pts = self._transform_world_points(dst_pts, transform_mode)
+            h_img_to_pitch, mask = cv2.findHomography(
+                srcPoints=src_pts,
+                dstPoints=transformed_dst_pts,
+                method=cv2.RANSAC,
+                # transformed_dst_pts are in pitch meters, so this threshold is also in meters.
+                ransacReprojThreshold=self.ransac_reproj_threshold_m,
             )
 
-        inlier_mask = mask.ravel().astype(bool)
-        self._last_inlier_mask = inlier_mask
-        num_inliers = int(inlier_mask.sum())
-        inlier_ratio = float(num_inliers / max(num_points, 1))
-        reproj_error_m = self._median_reprojection_error_m(src_pts, dst_pts, h_img_to_pitch, inlier_mask=inlier_mask)
-        inlier_dst = dst_pts[inlier_mask] if len(dst_pts) == len(inlier_mask) else np.zeros((0, 2), dtype=np.float32)
-        inlier_x_span = float(inlier_dst[:, 0].max() - inlier_dst[:, 0].min()) if len(inlier_dst) else 0.0
-        inlier_y_span = float(inlier_dst[:, 1].max() - inlier_dst[:, 1].min()) if len(inlier_dst) else 0.0
-        inlier_src = src_pts[inlier_mask] if len(src_pts) == len(inlier_mask) else np.zeros((0, 2), dtype=np.float32)
-        h_delta_m = self._median_h_delta_m(inlier_src, h_img_to_pitch)
+            if h_img_to_pitch is None or mask is None:
+                candidates.append(
+                    {
+                        "mode": transform_mode,
+                        "h": None,
+                        "inlier_mask": None,
+                        "num_inliers": 0,
+                        "inlier_ratio": -1.0,
+                        "reproj_error_m": -1.0,
+                        "inlier_x_span": 0.0,
+                        "inlier_y_span": 0.0,
+                        "h_delta_m": -1.0,
+                        "reject_reason": "find_h_failed",
+                        "accepted": False,
+                    }
+                )
+                continue
 
-        accepted = (
-            num_inliers >= self.min_inliers
-            and inlier_ratio >= self.min_inlier_ratio
-            and inlier_x_span >= self.min_inlier_x_span_m
-            and inlier_y_span >= self.min_inlier_y_span_m
-            and reproj_error_m >= 0.0
-            and reproj_error_m <= self.max_reproj_error_m
-            and (h_delta_m < 0.0 or h_delta_m <= self.max_h_delta_m)
-        )
+            inlier_mask = mask.ravel().astype(bool)
+            num_inliers = int(inlier_mask.sum())
+            inlier_ratio = float(num_inliers / max(num_points, 1))
+            reproj_error_m = self._median_reprojection_error_m(
+                src_pts,
+                transformed_dst_pts,
+                h_img_to_pitch,
+                inlier_mask=inlier_mask,
+            )
+            inlier_dst = (
+                transformed_dst_pts[inlier_mask]
+                if len(transformed_dst_pts) == len(inlier_mask)
+                else np.zeros((0, 2), dtype=np.float32)
+            )
+            inlier_x_span = float(inlier_dst[:, 0].max() - inlier_dst[:, 0].min()) if len(inlier_dst) else 0.0
+            inlier_y_span = float(inlier_dst[:, 1].max() - inlier_dst[:, 1].min()) if len(inlier_dst) else 0.0
+            inlier_src = src_pts[inlier_mask] if len(src_pts) == len(inlier_mask) else np.zeros((0, 2), dtype=np.float32)
+            h_delta_m = self._median_h_delta_m(inlier_src, h_img_to_pitch)
 
-        if accepted:
-            self.h_img_to_pitch = h_img_to_pitch
+            accepted = (
+                num_inliers >= self.min_inliers
+                and inlier_ratio >= self.min_inlier_ratio
+                and inlier_x_span >= self.min_inlier_x_span_m
+                and inlier_y_span >= self.min_inlier_y_span_m
+                and reproj_error_m >= 0.0
+                and reproj_error_m <= self.max_reproj_error_m
+                and (h_delta_m < 0.0 or h_delta_m <= self.max_h_delta_m)
+            )
+            if num_inliers < self.min_inliers:
+                reject_reason = "low_inliers"
+            elif inlier_ratio < self.min_inlier_ratio:
+                reject_reason = "low_inlier_ratio"
+            elif inlier_x_span < self.min_inlier_x_span_m:
+                reject_reason = "low_x_span"
+            elif inlier_y_span < self.min_inlier_y_span_m:
+                reject_reason = "low_y_span"
+            elif reproj_error_m < 0.0:
+                reject_reason = "invalid_reproj"
+            elif reproj_error_m > self.max_reproj_error_m:
+                reject_reason = "high_reproj_error"
+            elif h_delta_m >= 0.0 and h_delta_m > self.max_h_delta_m:
+                reject_reason = "high_h_delta"
+            else:
+                reject_reason = "accepted" if accepted else "quality_gate_failed"
+
+            candidates.append(
+                {
+                    "mode": transform_mode,
+                    "h": h_img_to_pitch,
+                    "inlier_mask": inlier_mask,
+                    "num_inliers": num_inliers,
+                    "inlier_ratio": inlier_ratio,
+                    "reproj_error_m": reproj_error_m,
+                    "inlier_x_span": inlier_x_span,
+                    "inlier_y_span": inlier_y_span,
+                    "h_delta_m": h_delta_m,
+                    "reject_reason": reject_reason,
+                    "accepted": accepted,
+                }
+            )
+
+        accepted_candidates = [c for c in candidates if bool(c["accepted"])]
+
+        if accepted_candidates:
+            def accepted_score(candidate: Dict[str, object]) -> tuple[float, int, float, float]:
+                reproj = float(candidate["reproj_error_m"])
+                h_delta = float(candidate["h_delta_m"])
+                if h_delta < 0.0:
+                    h_delta = 0.0
+                return (
+                    float(candidate["inlier_ratio"]),
+                    int(candidate["num_inliers"]),
+                    -reproj,
+                    -h_delta,
+                )
+
+            best_accepted = max(accepted_candidates, key=accepted_score)
+
+            if self.world_transform_mode == "auto":
+                previous_mode_candidate = next(
+                    (c for c in accepted_candidates if c["mode"] == self._active_world_transform),
+                    None,
+                )
+                if previous_mode_candidate is not None:
+                    prev_inlier_ratio = float(previous_mode_candidate["inlier_ratio"])
+                    prev_reproj = float(previous_mode_candidate["reproj_error_m"])
+                    best_inlier_ratio = float(best_accepted["inlier_ratio"])
+                    best_reproj = float(best_accepted["reproj_error_m"])
+                    if prev_inlier_ratio >= (best_inlier_ratio - 0.05) and prev_reproj <= (best_reproj + 0.25):
+                        best_accepted = previous_mode_candidate
+
+            self._last_inlier_mask = best_accepted["inlier_mask"]
+            self.h_img_to_pitch = best_accepted["h"]  # type: ignore[assignment]
             self.stale_frames = 0
+            self._active_world_transform = str(best_accepted["mode"])
             return HomographyMetrics(
                 valid=True,
                 estimated_this_frame=True,
                 used_fallback=False,
-                status="fresh",
+                status=f"fresh/{self._active_world_transform}",
                 reject_reason="accepted",
                 num_points=num_points,
-                num_inliers=num_inliers,
-                inlier_ratio=inlier_ratio,
-                reproj_error_m=reproj_error_m,
+                num_inliers=int(best_accepted["num_inliers"]),
+                inlier_ratio=float(best_accepted["inlier_ratio"]),
+                reproj_error_m=float(best_accepted["reproj_error_m"]),
                 stale_frames=self.stale_frames,
             )
 
-        if num_inliers < self.min_inliers:
-            reject_reason = "low_inliers"
-        elif inlier_ratio < self.min_inlier_ratio:
-            reject_reason = "low_inlier_ratio"
-        elif inlier_x_span < self.min_inlier_x_span_m:
-            reject_reason = "low_x_span"
-        elif inlier_y_span < self.min_inlier_y_span_m:
-            reject_reason = "low_y_span"
-        elif reproj_error_m < 0.0:
-            reject_reason = "invalid_reproj"
-        elif reproj_error_m > self.max_reproj_error_m:
-            reject_reason = "high_reproj_error"
-        elif h_delta_m >= 0.0 and h_delta_m > self.max_h_delta_m:
-            reject_reason = "high_h_delta"
-        else:
-            reject_reason = "quality_gate_failed"
+        def reject_score(candidate: Dict[str, object]) -> tuple[int, float, float]:
+            reproj = float(candidate["reproj_error_m"])
+            reproj_term = -reproj if reproj >= 0 else float("-inf")
+            return (
+                int(candidate["num_inliers"]),
+                float(candidate["inlier_ratio"]),
+                reproj_term,
+            )
+
+        best_reject = max(candidates, key=reject_score)
+        self._last_inlier_mask = best_reject["inlier_mask"]  # type: ignore[assignment]
+        reject_reason = f"{best_reject['mode']}:{best_reject['reject_reason']}"
 
         return self._fallback_or_fail(
             HomographyMetrics(
@@ -305,9 +402,9 @@ class PitchHomography:
                 status="invalid",
                 reject_reason=reject_reason,
                 num_points=num_points,
-                num_inliers=num_inliers,
-                inlier_ratio=inlier_ratio,
-                reproj_error_m=reproj_error_m,
+                num_inliers=int(best_reject["num_inliers"]),
+                inlier_ratio=float(best_reject["inlier_ratio"]),
+                reproj_error_m=float(best_reject["reproj_error_m"]),
                 stale_frames=self.stale_frames,
             )
         )
