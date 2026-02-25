@@ -65,6 +65,85 @@ def read_video_metadata(video_path: Path) -> tuple[float, int, int]:
     return fps, width, height
 
 
+def track_overlay_color(track) -> tuple[int, int, int]:
+    if track.cls_name == "Ball":
+        return (245, 245, 245)
+    if track.cls_name == "Referee":
+        return (0, 255, 255)
+    if track.team_id is None:
+        return (200, 200, 200)
+    if track.team_id == 0:
+        return (0, 0, 255)
+    return (255, 0, 0)
+
+
+def draw_track_ground_marker(
+    img,
+    track,
+    color: tuple[int, int, int],
+    label_text: str,
+) -> None:
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = track.bbox
+    foot_x = int(round((x1 + x2) / 2.0))
+    foot_y = int(round(y2))
+
+    ellipse_width = max(1, x2 - x1)
+    ring_rx = int(ellipse_width)
+    ring_ry = max(1, int(0.35 * ellipse_width))
+
+    ring_cx = max(0, min(w - 1, foot_x))
+    ring_cy = max(0, min(h - 1, foot_y))
+    cv2.ellipse(
+        img,
+        (ring_cx, ring_cy),
+        (ring_rx, ring_ry),
+        0.0,
+        -45,
+        235,
+        color,
+        2,
+        lineType=cv2.LINE_4,
+    )
+
+    if not label_text:
+        return
+
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.48
+    text_thickness = 1
+    (text_w, text_h), baseline = cv2.getTextSize(label_text, font, font_scale, text_thickness)
+    pad_x = 6
+    pad_y = 4
+    plate_w = text_w + (2 * pad_x)
+    plate_h = text_h + baseline + (2 * pad_y)
+
+    plate_x1 = ring_cx - (plate_w // 2)
+    plate_y1 = ring_cy + ring_ry + 4
+    if plate_y1 + plate_h >= h:
+        plate_y1 = max(0, ring_cy - ring_ry - plate_h - 4)
+    plate_x1 = max(0, min(w - plate_w, plate_x1))
+    plate_y1 = max(0, min(h - plate_h, plate_y1))
+    plate_x2 = plate_x1 + plate_w
+    plate_y2 = plate_y1 + plate_h
+
+    cv2.rectangle(img, (plate_x1, plate_y1), (plate_x2, plate_y2), (225, 235, 210), -1, lineType=cv2.LINE_AA)
+    cv2.rectangle(img, (plate_x1, plate_y1), (plate_x2, plate_y2), color, 1, lineType=cv2.LINE_AA)
+
+    text_x = plate_x1 + pad_x
+    text_y = plate_y2 - pad_y - baseline
+    cv2.putText(
+        img,
+        label_text,
+        (text_x, text_y),
+        font,
+        font_scale,
+        (20, 20, 20),
+        text_thickness,
+        lineType=cv2.LINE_AA,
+    )
+
+
 def build_parser(project_root: Path) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Football tracking pipeline with optional rendering and configurable input/output paths."
@@ -329,27 +408,14 @@ def main() -> None:
 
                 img = frame_data.img.copy()
                 for track in frame_data.tracks:
-                    x1, y1, x2, y2 = track.bbox
-                    color = (255, 255, 255)
-                    label = f"{track.track_id} {track.cls_name}"
-
-                    if track.team_id is not None:
-                        color = (0, 0, 255) if track.team_id == 0 else (255, 0, 0)
-                        label += f" T{track.team_id}"
-                    if track.pitch_x_m is not None and track.pitch_y_m is not None:
-                        label += f" ({track.pitch_x_m:.1f},{track.pitch_y_m:.1f})"
-
-                    live_speed_mps = movement_analyzer.get_live_speed_mps(
-                        track_id=track.track_id,
-                        current_frame_idx=frame_data.frame_idx,
+                    color = track_overlay_color(track)
+                    marker_label = str(track.track_id) if track.track_id >= 0 else "?"
+                    draw_track_ground_marker(
+                        img=img,
+                        track=track,
+                        color=color,
+                        label_text=marker_label,
                     )
-                    if live_speed_mps is not None:
-                        label += f" v:{(live_speed_mps * 3.6):.1f}km/h"
-
-                    cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
-                    (label_w, label_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-                    cv2.rectangle(img, (x1, y1 - label_h - 5), (x1 + label_w, y1), color, -1)
-                    cv2.putText(img, label, (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
 
                 if homography_metrics.valid:
                     if homography_metrics.used_fallback:
