@@ -21,7 +21,7 @@ class PitchKeypointDetector:
     def __init__(
         self,
         weights: str,
-        device: str = "mps",
+        device: str = "cpu",
         image_size: int = 960,
         num_keypoints: int = 32,
     ):

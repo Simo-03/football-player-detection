@@ -18,14 +18,19 @@ class MinimapRenderer:
         minimap_width_px: int = 360,
         minimap_height_px: int = 232,
         margin_px: int = 20,
+        units_per_meter: float = 1.0,
     ):
         self.pitch_length_m = pitch_length_m
         self.pitch_width_m = pitch_width_m
         self.minimap_width_px = minimap_width_px
         self.minimap_height_px = minimap_height_px
         self.margin_px = margin_px
+        self.units_per_meter = units_per_meter
 
         self._base_canvas = self._build_pitch_canvas()
+
+    def _m_to_units(self, value_m: float) -> float:
+        return value_m * self.units_per_meter
 
     def _world_to_canvas(self, x_m: float, y_m: float) -> Tuple[int, int]:
         x = int(np.clip((x_m / self.pitch_length_m) * (self.minimap_width_px - 1), 0, self.minimap_width_px - 1))
@@ -69,21 +74,53 @@ class MinimapRenderer:
 
         # Center circle and spot.
         center = self._world_to_canvas(self.pitch_length_m / 2.0, self.pitch_width_m / 2.0)
-        radius_px = int((9.15 / self.pitch_length_m) * (self.minimap_width_px - 1))
+        radius_px = int((self._m_to_units(9.15) / self.pitch_length_m) * (self.minimap_width_px - 1))
         cv2.circle(canvas, center, max(radius_px, 1), line_color, 1, lineType=cv2.LINE_AA)
         cv2.circle(canvas, center, 2, line_color, -1, lineType=cv2.LINE_AA)
 
         # Penalty boxes.
-        self._draw_rect_m(canvas, 0.0, 13.84, 16.5, 54.16, line_color, thickness=1)
-        self._draw_rect_m(canvas, self.pitch_length_m - 16.5, 13.84, self.pitch_length_m, 54.16, line_color, thickness=1)
+        self._draw_rect_m(
+            canvas,
+            0.0,
+            self._m_to_units(13.84),
+            self._m_to_units(16.5),
+            self._m_to_units(54.16),
+            line_color,
+            thickness=1,
+        )
+        self._draw_rect_m(
+            canvas,
+            self.pitch_length_m - self._m_to_units(16.5),
+            self._m_to_units(13.84),
+            self.pitch_length_m,
+            self._m_to_units(54.16),
+            line_color,
+            thickness=1,
+        )
 
         # Goal boxes.
-        self._draw_rect_m(canvas, 0.0, 24.84, 5.5, 43.16, line_color, thickness=1)
-        self._draw_rect_m(canvas, self.pitch_length_m - 5.5, 24.84, self.pitch_length_m, 43.16, line_color, thickness=1)
+        self._draw_rect_m(
+            canvas,
+            0.0,
+            self._m_to_units(24.84),
+            self._m_to_units(5.5),
+            self._m_to_units(43.16),
+            line_color,
+            thickness=1,
+        )
+        self._draw_rect_m(
+            canvas,
+            self.pitch_length_m - self._m_to_units(5.5),
+            self._m_to_units(24.84),
+            self.pitch_length_m,
+            self._m_to_units(43.16),
+            line_color,
+            thickness=1,
+        )
 
         # Penalty spots.
-        left_pen = self._world_to_canvas(11.0, self.pitch_width_m / 2.0)
-        right_pen = self._world_to_canvas(self.pitch_length_m - 11.0, self.pitch_width_m / 2.0)
+        left_pen = self._world_to_canvas(self._m_to_units(11.0), self.pitch_width_m / 2.0)
+        right_pen = self._world_to_canvas(self.pitch_length_m - self._m_to_units(11.0), self.pitch_width_m / 2.0)
         cv2.circle(canvas, left_pen, 2, line_color, -1, lineType=cv2.LINE_AA)
         cv2.circle(canvas, right_pen, 2, line_color, -1, lineType=cv2.LINE_AA)
 
@@ -104,10 +141,10 @@ class MinimapRenderer:
         canvas = self._base_canvas.copy()
 
         for track in tracks:
-            if track.pitch_x_m is None or track.pitch_y_m is None:
+            if track.pitch_x_cm is None or track.pitch_y_cm is None:
                 continue
 
-            x_px, y_px = self._world_to_canvas(track.pitch_x_m, track.pitch_y_m)
+            x_px, y_px = self._world_to_canvas(track.pitch_x_cm, track.pitch_y_cm)
             color = self._track_color(track)
 
             if track.cls_name == "Ball":

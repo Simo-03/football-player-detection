@@ -2,8 +2,7 @@ import cv2
 import numpy as np
 from sklearn.cluster import KMeans
 from typing import List, Tuple, Optional, Dict
-from collections import defaultdict
-from src.core.types import Track, FrameData
+from src.core.types import Track
 
 class TeamAssigner:
     """
@@ -153,6 +152,50 @@ class TeamAssigner:
             self.team_centroids = centroids
             
         print(f"Team Assignment Trained. Centroids (a,b): {self.team_centroids}")
+
+    def resolve_goalkeepers_team_id(
+        self,
+        players: List[Track],
+        goalkeepers: List[Track],
+    ) -> np.ndarray:
+        """
+        Resolve goalkeeper team IDs from player position centroids.
+
+        Players are expected to already have team_id in {0, 1}.
+        If only one team centroid is available, all goalkeepers are assigned to it.
+        If no team centroid can be computed, returns -1 for each goalkeeper.
+        """
+        if len(goalkeepers) == 0:
+            return np.zeros((0,), dtype=np.int32)
+
+        valid_players = [p for p in players if p.team_id in (0, 1)]
+        if len(valid_players) == 0:
+            return np.full((len(goalkeepers),), -1, dtype=np.int32)
+
+        players_xy = np.asarray([p.foot_position for p in valid_players], dtype=np.float32)
+        players_team_id = np.asarray([int(p.team_id) for p in valid_players], dtype=np.int32)
+        goalkeepers_xy = np.asarray([g.foot_position for g in goalkeepers], dtype=np.float32)
+
+        team_centroids: Dict[int, np.ndarray] = {}
+        for team_id in (0, 1):
+            team_xy = players_xy[players_team_id == team_id]
+            if len(team_xy) > 0:
+                team_centroids[team_id] = team_xy.mean(axis=0)
+
+        if len(team_centroids) == 0:
+            return np.full((len(goalkeepers),), -1, dtype=np.int32)
+        if len(team_centroids) == 1:
+            only_team_id = next(iter(team_centroids))
+            return np.full((len(goalkeepers),), only_team_id, dtype=np.int32)
+
+        goalkeepers_team_id: List[int] = []
+        team_0_centroid = team_centroids[0]
+        team_1_centroid = team_centroids[1]
+        for goalkeeper_xy in goalkeepers_xy:
+            dist_0 = np.linalg.norm(goalkeeper_xy - team_0_centroid)
+            dist_1 = np.linalg.norm(goalkeeper_xy - team_1_centroid)
+            goalkeepers_team_id.append(0 if dist_0 < dist_1 else 1)
+        return np.asarray(goalkeepers_team_id, dtype=np.int32)
         
     def predict(self, frame: np.ndarray, tracks: List[Track]):
         """
@@ -195,4 +238,17 @@ class TeamAssigner:
             # Assign to track (mutating the Track/Detection object)
             track.team_id = int(team_id)
             track.team_conf = float(margin)
-            
+
+        players_with_team = [t for t in tracks if t.cls_name == "Player" and t.team_id in (0, 1)]
+        goalkeepers = [t for t in tracks if t.cls_name == "Goalkeeper"]
+        goalkeepers_team_id = self.resolve_goalkeepers_team_id(
+            players=players_with_team,
+            goalkeepers=goalkeepers,
+        )
+        for goalkeeper, team_id in zip(goalkeepers, goalkeepers_team_id):
+            if int(team_id) < 0:
+                goalkeeper.team_id = None
+                goalkeeper.team_conf = None
+                continue
+            goalkeeper.team_id = int(team_id)
+            goalkeeper.team_conf = 1.0
