@@ -77,19 +77,72 @@ def _draw_tracks(
     include_team: bool,
     team_colored: bool,
 ) -> None:
+    frame_h, frame_w = frame.shape[:2]
+
     for track in tracks:
         x1, y1, x2, y2 = track.bbox
         color = _tracking_color(track, team_colored=team_colored)
-        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2, lineType=cv2.LINE_AA)
+        foot_x, foot_y = track.foot_position
+        center = (
+            int(np.clip(round(foot_x), 1, frame_w - 2)),
+            int(np.clip(round(foot_y - 2.0), 1, frame_h - 2)),
+        )
+
+        bbox_w = max(x2 - x1, 1)
+        bbox_h = max(y2 - y1, 1)
+        ring_major = int(np.clip(round(bbox_w * 0.34), 12, 30))
+        ring_minor = int(np.clip(round(bbox_h * 0.08), 4, 10))
+        inner_major = max(ring_major - 5, 7)
+        inner_minor = max(ring_minor - 2, 2)
+
+        cv2.ellipse(
+            frame,
+            center=center,
+            axes=(ring_major, ring_minor),
+            angle=0,
+            startAngle=-5,
+            endAngle=185,
+            color=(16, 16, 16),
+            thickness=6,
+            lineType=cv2.LINE_AA,
+        )
+        cv2.ellipse(
+            frame,
+            center=center,
+            axes=(ring_major, ring_minor),
+            angle=0,
+            startAngle=-5,
+            endAngle=185,
+            color=color,
+            thickness=3,
+            lineType=cv2.LINE_AA,
+        )
+        cv2.ellipse(
+            frame,
+            center=center,
+            axes=(inner_major, inner_minor),
+            angle=0,
+            startAngle=-5,
+            endAngle=185,
+            color=(245, 245, 245),
+            thickness=1,
+            lineType=cv2.LINE_AA,
+        )
+        cv2.circle(frame, center, 3, (16, 16, 16), -1, lineType=cv2.LINE_AA)
+        cv2.circle(frame, center, 2, color, -1, lineType=cv2.LINE_AA)
 
         label = f"{track.cls_name} #{track.track_id}" if track.track_id >= 0 else track.cls_name
         if include_team and track.cls_name in {"Player", "Goalkeeper"} and track.team_id is not None:
             label = f"{label} T{track.team_id}"
 
+        label_anchor = (
+            int(np.clip(round(foot_x - ring_major), 0, max(frame_w - 1, 0))),
+            max(14, int(round(y1 - 8))),
+        )
         cv2.putText(
             frame,
             label,
-            (x1, max(0, y1 - 8)),
+            label_anchor,
             cv2.FONT_HERSHEY_SIMPLEX,
             0.5,
             color,

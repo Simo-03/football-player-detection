@@ -1,6 +1,5 @@
 from collections import deque
 import numpy as np
-import numpy.typing as npt
 import cv2
 import supervision as sv
 

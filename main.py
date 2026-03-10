@@ -186,7 +186,7 @@ def build_parser(project_root: Path) -> argparse.ArgumentParser:
     parser.add_argument(
         "--homography-keypoint-conf-threshold",
         type=float,
-        default=0.15,
+        default=0.5,
         help="Keypoint confidence threshold for homography.",
     )
     parser.add_argument(
