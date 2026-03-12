@@ -75,11 +75,15 @@ def run_pitch_detection(source_video_path: str, device: str) -> Iterator[np.ndar
     for frame in frame_generator:
         result = pitch_detection_model(frame, verbose=False)[0]
         keypoints = sv.KeyPoints.from_ultralytics(result)
-        annotated_frame = vertex_label_annotator.annotate(frame.copy(), keypoints, config.labels)
+        annotated_frame = vertex_label_annotator.annotate(
+            frame.copy(), keypoints, config.labels
+        )
         yield annotated_frame
 
 
-def run_ball_detection(source_video_path: str, device: str = "mps") -> Iterator[np.ndarray]:
+def run_ball_detection(
+    source_video_path: str, device: str = "mps"
+) -> Iterator[np.ndarray]:
     """
     Run ball detection/tracking and yield annotated frames.
     """
@@ -181,8 +185,12 @@ def build_parser(project_root: Path) -> argparse.ArgumentParser:
     )
     parser.add_argument("--device", default="mps", help="Device for tracker model.")
     parser.add_argument("--ball-device", default="mps", help="Device for ball model.")
-    parser.add_argument("--pitch-device", default="cpu", help="Device for pitch keypoint model.")
-    parser.add_argument("--vid-stride", type=int, default=1, help="Process every Nth frame.")
+    parser.add_argument(
+        "--pitch-device", default="cpu", help="Device for pitch keypoint model."
+    )
+    parser.add_argument(
+        "--vid-stride", type=int, default=1, help="Process every Nth frame."
+    )
     parser.add_argument(
         "--homography-keypoint-conf-threshold",
         type=float,
@@ -215,6 +223,11 @@ def build_parser(project_root: Path) -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--debug-homography-diag",
+        action="store_true",
+        help="Print compact per-frame keypoint and homography diagnostics.",
+    )
+    parser.add_argument(
         "--debug-keypoints-last-n",
         type=int,
         default=100,
@@ -232,6 +245,42 @@ def build_parser(project_root: Path) -> argparse.ArgumentParser:
         default=None,
         help="Optional end frame (1-based output frame index) for keypoint debug rendering.",
     )
+    parser.add_argument(
+        "--heatmaps",
+        type=int,
+        default=0,
+        help="Generate heatmaps for top N players by sample count. 0 = off (default: 0).",
+    )
+    parser.add_argument(
+        "--heatmap-track",
+        type=int,
+        action="append",
+        default=None,
+        help="Generate heatmap for a specific track ID. Repeatable.",
+    )
+    parser.add_argument(
+        "--trajectories",
+        action="store_true",
+        help="Generate trajectory images (allplayers, team, topk views).",
+    )
+    parser.add_argument(
+        "--trajectory-top-k",
+        type=int,
+        default=3,
+        help="Top-k players by distance for trajectory topk view (default: 3).",
+    )
+    parser.add_argument(
+        "--trajectory-track",
+        type=int,
+        action="append",
+        default=None,
+        help="Generate individual trajectory for a specific track ID. Repeatable.",
+    )
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="Generate player/team summary CSVs (player_summary.csv, team_summary.csv).",
+    )
     return parser
 
 
@@ -246,16 +295,24 @@ def main() -> None:
         raise ValueError("--homography-max-stale-frames must be >= 0")
     if args.debug_keypoints_last_n < 0:
         raise ValueError("--debug-keypoints-last-n must be >= 0")
-    if args.debug_keypoints_start_frame is not None and args.debug_keypoints_start_frame < 1:
+    if (
+        args.debug_keypoints_start_frame is not None
+        and args.debug_keypoints_start_frame < 1
+    ):
         raise ValueError("--debug-keypoints-start-frame must be >= 1")
-    if args.debug_keypoints_end_frame is not None and args.debug_keypoints_end_frame < 1:
+    if (
+        args.debug_keypoints_end_frame is not None
+        and args.debug_keypoints_end_frame < 1
+    ):
         raise ValueError("--debug-keypoints-end-frame must be >= 1")
     if (
         args.debug_keypoints_start_frame is not None
         and args.debug_keypoints_end_frame is not None
         and args.debug_keypoints_start_frame > args.debug_keypoints_end_frame
     ):
-        raise ValueError("--debug-keypoints-start-frame must be <= --debug-keypoints-end-frame")
+        raise ValueError(
+            "--debug-keypoints-start-frame must be <= --debug-keypoints-end-frame"
+        )
 
     video_path = resolve_path(args.video, PROJECT_ROOT)
     tracker_weights = resolve_path(args.tracker_weights, PROJECT_ROOT)
@@ -296,13 +353,32 @@ def main() -> None:
     pitch_detector = PitchKeypointDetector(
         weights=str(pitch_weights),
         device=args.pitch_device,
-        image_size=960,
+        image_size=640,
         num_keypoints=32,
     )
     ball_overlay_fn = build_ball_overlay_fn(
         ball_weights=str(ball_weights),
         device=args.ball_device,
     )
+
+    heatmap_dir = (
+        run_output_dir / "heatmaps"
+        if (args.heatmaps > 0 or args.heatmap_track)
+        else None
+    )
+
+    trajectory_dir = (
+        run_output_dir / "trajectories"
+        if (args.trajectories or args.trajectory_track)
+        else None
+    )
+    trajectory_views = None
+    if trajectory_dir is not None:
+        trajectory_views = {"allplayers", "team", "topk"}
+        if args.trajectory_track:
+            trajectory_views.add("player")
+
+    report_dir = run_output_dir if args.report else None
 
     processed_frames = run_video_pipeline(
         video_path=video_path,
@@ -317,9 +393,18 @@ def main() -> None:
         enable_team_assignment=not args.disable_team_assignment,
         ball_overlay_fn=ball_overlay_fn,
         debug_keypoints=args.debug_keypoints,
+        debug_homography_diag=args.debug_homography_diag,
         debug_keypoints_last_n=args.debug_keypoints_last_n,
         debug_keypoints_start_frame=args.debug_keypoints_start_frame,
         debug_keypoints_end_frame=args.debug_keypoints_end_frame,
+        heatmap_output_dir=heatmap_dir,
+        heatmap_top_n=args.heatmaps,
+        heatmap_track_ids=args.heatmap_track,
+        trajectory_output_dir=trajectory_dir,
+        trajectory_views=trajectory_views,
+        trajectory_top_k=args.trajectory_top_k,
+        trajectory_track_ids=args.trajectory_track,
+        report_output_dir=report_dir,
     )
 
     print(f"Processed frames: {processed_frames}")

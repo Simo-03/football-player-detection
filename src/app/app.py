@@ -131,8 +131,16 @@ def _draw_tracks(
         cv2.circle(frame, center, 3, (16, 16, 16), -1, lineType=cv2.LINE_AA)
         cv2.circle(frame, center, 2, color, -1, lineType=cv2.LINE_AA)
 
-        label = f"{track.cls_name} #{track.track_id}" if track.track_id >= 0 else track.cls_name
-        if include_team and track.cls_name in {"Player", "Goalkeeper"} and track.team_id is not None:
+        label = (
+            f"{track.cls_name} #{track.track_id}"
+            if track.track_id >= 0
+            else track.cls_name
+        )
+        if (
+            include_team
+            and track.cls_name in {"Player", "Goalkeeper"}
+            and track.team_id is not None
+        ):
             label = f"{label} T{track.team_id}"
 
         label_anchor = (
@@ -157,6 +165,13 @@ def _status_text(h_status: HomographyFrameStatus) -> str:
     if h_status.status == "fallback":
         return f"H: fallback {h_status.stale_frames} ({h_status.reason})"
     return f"H: invalid ({h_status.reason})"
+
+
+def _format_diag_float(value: object) -> str:
+    try:
+        return f"{float(value):.3f}"
+    except (TypeError, ValueError):
+        return "na"
 
 
 def _should_render_keypoint_debug(
@@ -247,23 +262,32 @@ def run_video_pipeline(
     yolo_video_path: Path,
     team_homography_video_path: Path,
     vid_stride: int = 1,
-    homography_keypoint_conf_threshold: float = 0.5,
-    homography_min_points: int = 6,
+    homography_keypoint_conf_threshold: float = 0.3,
+    homography_min_points: int = 4,
     homography_max_stale_frames: int = 60,
-    homography_min_inliers: int = 6,
-    homography_min_inlier_ratio: float = 0.6,
-    homography_min_inlier_x_span_cm: float = 1800.0,
-    homography_min_inlier_y_span_cm: float = 1800.0,
+    homography_min_inliers: int = 4,
+    homography_min_inlier_ratio: float = 0.5,
+    homography_min_inlier_x_span_cm: float = 1200.0,
+    homography_min_inlier_y_span_cm: float = 1000.0,
     homography_max_reproj_error_cm: float = 120.0,
     enable_team_assignment: bool = True,
     ball_overlay_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None,
-    position_smoothing_alpha: float = 0.85,
-    max_position_jump_cm: float = 250.0,
-    position_state_stale_frames: int = 90,
     debug_keypoints: bool = False,
+    debug_homography_diag: bool = False,
     debug_keypoints_last_n: int = 100,
     debug_keypoints_start_frame: Optional[int] = None,
     debug_keypoints_end_frame: Optional[int] = None,
+    position_smoothing_alpha: float = 0.85,
+    max_position_jump_cm: float = 250.0,
+    position_state_stale_frames: int = 90,
+    heatmap_output_dir: Optional[Path] = None,
+    heatmap_top_n: int = 0,
+    heatmap_track_ids: Optional[list[int]] = None,
+    trajectory_output_dir: Optional[Path] = None,
+    trajectory_views: Optional[set[str]] = None,
+    trajectory_top_k: int = 3,
+    trajectory_track_ids: Optional[list[int]] = None,
+    report_output_dir: Optional[Path] = None,
 ) -> int:
     if vid_stride < 1:
         raise ValueError("vid_stride must be >= 1")
@@ -283,18 +307,6 @@ def run_video_pipeline(
         raise ValueError("homography_min_inlier_y_span_cm must be > 0")
     if homography_max_reproj_error_cm <= 0:
         raise ValueError("homography_max_reproj_error_cm must be > 0")
-    if debug_keypoints_last_n < 0:
-        raise ValueError("debug_keypoints_last_n must be >= 0")
-    if debug_keypoints_start_frame is not None and debug_keypoints_start_frame < 1:
-        raise ValueError("debug_keypoints_start_frame must be >= 1")
-    if debug_keypoints_end_frame is not None and debug_keypoints_end_frame < 1:
-        raise ValueError("debug_keypoints_end_frame must be >= 1")
-    if (
-        debug_keypoints_start_frame is not None
-        and debug_keypoints_end_frame is not None
-        and debug_keypoints_start_frame > debug_keypoints_end_frame
-    ):
-        raise ValueError("debug_keypoints_start_frame must be <= debug_keypoints_end_frame")
 
     yolo_video_path.parent.mkdir(parents=True, exist_ok=True)
     team_homography_video_path.parent.mkdir(parents=True, exist_ok=True)
@@ -318,7 +330,9 @@ def run_video_pipeline(
     if not yolo_writer.isOpened():
         raise RuntimeError(f"Could not open YOLO output video: {yolo_video_path}")
     if not tactical_writer.isOpened():
-        raise RuntimeError(f"Could not open tactical output video: {team_homography_video_path}")
+        raise RuntimeError(
+            f"Could not open tactical output video: {team_homography_video_path}"
+        )
 
     pitch_cfg = SoccerPitchConfiguration()
     pitch_world_points = _build_pitch_world_points(pitch_cfg)
@@ -328,7 +342,6 @@ def run_video_pipeline(
         units_per_meter=100.0,
     )
 
-    
     team_assigner = TeamAssigner()
 
     homography_transformer: Optional[HomographyTransformer] = None
@@ -336,6 +349,15 @@ def run_video_pipeline(
     processed_frames = 0
     smoothed_pitch_positions: dict[int, np.ndarray] = {}
     last_seen_pitch_frame: dict[int, int] = {}
+
+    _want_heatmaps = heatmap_output_dir is not None and (
+        heatmap_top_n > 0 or heatmap_track_ids
+    )
+    _want_trajectories = trajectory_output_dir is not None
+    _want_report = report_output_dir is not None
+    _want_accumulate = _want_heatmaps or _want_trajectories or _want_report
+    accum_positions: dict[int, list[tuple[int, float, float]]] = {}
+    accum_metadata: dict[int, tuple[str, int | None]] = {}
 
     try:
         for frame_data in tracker.frames(
@@ -355,19 +377,28 @@ def run_video_pipeline(
                     team_assigner.predict(frame_data.img, tracks)
 
             keypoint_result = pitch_detector.detect(frame_data.img)
-            n = min(len(keypoint_result.xy), len(keypoint_result.conf), len(pitch_world_points))
+            n = min(
+                len(keypoint_result.xy),
+                len(keypoint_result.conf),
+                len(pitch_world_points),
+            )
             keypoints_xy = keypoint_result.xy[:n]
             keypoints_conf = keypoint_result.conf[:n]
 
-            valid_mask = keypoints_conf >= homography_keypoint_conf_threshold
-            valid_mask &= np.isfinite(keypoints_xy).all(axis=1)
-            valid_mask &= (keypoints_xy[:, 0] > 1.0) & (keypoints_xy[:, 1] > 1.0)
-            valid_mask &= (keypoints_xy[:, 0] < float(frame_data.width - 2))
-            valid_mask &= (keypoints_xy[:, 1] < float(frame_data.height - 2))
+            conf_mask = keypoints_conf >= homography_keypoint_conf_threshold
+            finite_mask = np.isfinite(keypoints_xy).all(axis=1)
+            in_bounds_mask = (keypoints_xy[:, 0] > 1.0) & (keypoints_xy[:, 1] > 1.0)
+            in_bounds_mask &= keypoints_xy[:, 0] < float(frame_data.width - 2)
+            in_bounds_mask &= keypoints_xy[:, 1] < float(frame_data.height - 2)
+
+            valid_mask = conf_mask & finite_mask & in_bounds_mask
 
             src = keypoints_xy[valid_mask].astype(np.float32)
             dst = pitch_world_points[:n][valid_mask].astype(np.float32)
             num_points = int(len(src))
+            conf_count = int(conf_mask.sum())
+            finite_count = int(finite_mask.sum())
+            in_bounds_count = int(in_bounds_mask.sum())
 
             if num_points < homography_min_points:
                 if (
@@ -390,9 +421,12 @@ def run_video_pipeline(
                         stale_frames=homography_stale_frames,
                         num_points=num_points,
                     )
+                    print(f"Low points: {num_points}")
             else:
                 try:
-                    candidate_transformer = HomographyTransformer(source=src, target=dst)
+                    candidate_transformer = HomographyTransformer(
+                        source=src, target=dst
+                    )
                 except ValueError:
                     if (
                         homography_transformer is not None
@@ -423,9 +457,15 @@ def run_video_pipeline(
 
                     if num_inliers > 0:
                         inlier_dst = dst[inlier_mask]
-                        x_span_cm = float(inlier_dst[:, 0].max() - inlier_dst[:, 0].min())
-                        y_span_cm = float(inlier_dst[:, 1].max() - inlier_dst[:, 1].min())
-                        median_reproj_error_cm = float(np.median(reproj_err[inlier_mask]))
+                        x_span_cm = float(
+                            inlier_dst[:, 0].max() - inlier_dst[:, 0].min()
+                        )
+                        y_span_cm = float(
+                            inlier_dst[:, 1].max() - inlier_dst[:, 1].min()
+                        )
+                        median_reproj_error_cm = float(
+                            np.median(reproj_err[inlier_mask])
+                        )
                     else:
                         x_span_cm = 0.0
                         y_span_cm = 0.0
@@ -473,12 +513,28 @@ def run_video_pipeline(
                             num_points=num_points,
                         )
 
+            if debug_homography_diag:
+                print(
+                    "H-DIAG "
+                    f"frame={frame_data.frame_idx} "
+                    f"raw_det={int(getattr(keypoint_result, 'num_raw_detections', 0) or 0)} "
+                    f"bbox_conf={_format_diag_float(getattr(keypoint_result, 'bbox_conf', 0.0))} "
+                    f"conf_ok={conf_count} "
+                    f"finite={finite_count} "
+                    f"in_bounds={in_bounds_count} "
+                    f"valid={num_points} "
+                    f"status={getattr(h_status, 'status', 'unknown')} "
+                    f"reason={getattr(h_status, 'reason', 'unknown')}"
+                )
+
             for track in tracks:
                 track.pitch_x_cm = None
                 track.pitch_y_cm = None
 
             if homography_transformer is not None and tracks:
-                foot_points = np.asarray([t.foot_position for t in tracks], dtype=np.float32)
+                foot_points = np.asarray(
+                    [t.foot_position for t in tracks], dtype=np.float32
+                )
                 projected_points = homography_transformer.transform_points(foot_points)
                 for track, projected in zip(tracks, projected_points):
                     if np.isfinite(projected).all():
@@ -489,7 +545,9 @@ def run_video_pipeline(
                                 delta = projected_xy - prev_xy
                                 dist = float(np.linalg.norm(delta))
                                 if dist > max_position_jump_cm and dist > 1e-6:
-                                    projected_xy = prev_xy + (delta / dist) * max_position_jump_cm
+                                    projected_xy = (
+                                        prev_xy + (delta / dist) * max_position_jump_cm
+                                    )
                                 projected_xy = (
                                     position_smoothing_alpha * prev_xy
                                     + (1.0 - position_smoothing_alpha) * projected_xy
@@ -510,6 +568,17 @@ def run_video_pipeline(
             for track_id in stale_ids:
                 last_seen_pitch_frame.pop(track_id, None)
                 smoothed_pitch_positions.pop(track_id, None)
+
+            if _want_accumulate:
+                for track in tracks:
+                    if track.pitch_x_cm is not None and track.pitch_y_cm is not None:
+                        accum_positions.setdefault(track.track_id, []).append(
+                            (frame_data.frame_idx, track.pitch_x_cm, track.pitch_y_cm)
+                        )
+                        accum_metadata[track.track_id] = (
+                            track.cls_name,
+                            track.team_id,
+                        )
 
             yolo_frame = frame_data.img.copy()
             if ball_overlay_fn is not None:
@@ -543,10 +612,54 @@ def run_video_pipeline(
                     keypoints_conf=keypoints_conf,
                     conf_threshold=homography_keypoint_conf_threshold,
                 )
-            minimap_renderer.overlay(tactical_frame, tracks, status_text=_status_text(h_status))
+            minimap_renderer.overlay(
+                tactical_frame, tracks, status_text=_status_text(h_status)
+            )
             tactical_writer.write(tactical_frame)
     finally:
         yolo_writer.release()
         tactical_writer.release()
+
+    if _want_heatmaps and accum_positions:
+        from src.io.generate_player_heatmap import generate_heatmaps
+
+        heatmap_positions = {
+            tid: [(x, y) for _, x, y in samples]
+            for tid, samples in accum_positions.items()
+        }
+        n = generate_heatmaps(
+            heatmap_positions,
+            accum_metadata,
+            pitch_cfg,
+            heatmap_output_dir,
+            track_ids=heatmap_track_ids,
+            top_n=heatmap_top_n,
+        )
+        if n > 0:
+            print(f"Generated {n} heatmap(s) in {heatmap_output_dir}")
+
+    if _want_trajectories and accum_positions:
+        from src.io.generate_pitch_trajectories import generate_trajectories
+
+        n = generate_trajectories(
+            accum_positions,
+            accum_metadata,
+            pitch_cfg,
+            trajectory_output_dir,
+            views=trajectory_views,
+            top_k=trajectory_top_k,
+            track_ids=trajectory_track_ids,
+        )
+        if n > 0:
+            print(f"Generated {n} trajectory image(s) in {trajectory_output_dir}")
+
+    if _want_report and accum_positions:
+        from src.io.generate_match_report import generate_report
+
+        player_csv, team_csv = generate_report(
+            accum_positions, accum_metadata, fps, report_output_dir,
+        )
+        print(f"Player report: {player_csv}")
+        print(f"Team report: {team_csv}")
 
     return processed_frames
