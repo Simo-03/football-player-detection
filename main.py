@@ -126,10 +126,16 @@ def build_ball_overlay_fn(ball_weights: str, device: str = "mps"):
 
     slicer = _build_inference_slicer(sv, fallback)
 
-    def overlay_fn(frame: np.ndarray) -> np.ndarray:
+    def overlay_fn(
+        frame: np.ndarray,
+    ) -> tuple[np.ndarray, tuple[float, float] | None]:
         detections = slicer(frame).with_nms(threshold=0.1)
         detections = ball_tracker.update(detections)
-        return ball_annotator.annotate(frame, detections)
+        annotated = ball_annotator.annotate(frame, detections)
+        if len(detections) == 0:
+            return annotated, None
+        xy = detections.get_anchors_coordinates(sv.Position.BOTTOM_CENTER)
+        return annotated, (float(xy[0][0]), float(xy[0][1]))
 
     return overlay_fn
 
@@ -213,6 +219,11 @@ def build_parser(project_root: Path) -> argparse.ArgumentParser:
         "--disable-team-assignment",
         action="store_true",
         help="Disable team assignment (second video still includes homography minimap).",
+    )
+    parser.add_argument(
+        "--disable-possession",
+        action="store_true",
+        help="Disable ball possession detection indicator.",
     )
     parser.add_argument(
         "--debug-keypoints",
@@ -392,6 +403,7 @@ def main() -> None:
         homography_max_stale_frames=args.homography_max_stale_frames,
         enable_team_assignment=not args.disable_team_assignment,
         ball_overlay_fn=ball_overlay_fn,
+        enable_possession=not args.disable_possession,
         debug_keypoints=args.debug_keypoints,
         debug_homography_diag=args.debug_homography_diag,
         debug_keypoints_last_n=args.debug_keypoints_last_n,

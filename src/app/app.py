@@ -5,8 +5,10 @@ from typing import Callable, Iterable, Optional
 
 import cv2
 import numpy as np
+import supervision as sv
 
 from src.analytics.homography_simple import HomographyTransformer
+from src.analytics.possession import PossessionTracker
 from src.analytics.team_assignment import TeamAssigner
 from src.core.pitch import SoccerPitchConfiguration
 from src.core.types import Track
@@ -16,6 +18,34 @@ from src.vision.tracker import Tracker
 
 
 TRACKED_CLASSES = {"Player", "Goalkeeper", "Referee"}
+
+# Palette: Team 0, Team 1, Referee, Unassigned/Goalkeeper-no-team
+_TEAM_COLORS = ["#FF1493", "#00BFFF", "#FF6347", "#FFD700"]
+# Non-team mode: Player, Goalkeeper, Referee, fallback
+_CLASS_COLORS = ["#00BFFF", "#32CD32", "#FF6347", "#C0C0C0"]
+
+_ELLIPSE_ANNOTATOR_TEAM = sv.EllipseAnnotator(
+    color=sv.ColorPalette.from_hex(_TEAM_COLORS),
+    thickness=2,
+)
+_LABEL_ANNOTATOR_TEAM = sv.LabelAnnotator(
+    color=sv.ColorPalette.from_hex(_TEAM_COLORS),
+    text_color=sv.Color.from_hex("#FFFFFF"),
+    text_padding=5,
+    text_thickness=1,
+    text_position=sv.Position.BOTTOM_CENTER,
+)
+_ELLIPSE_ANNOTATOR_CLASS = sv.EllipseAnnotator(
+    color=sv.ColorPalette.from_hex(_CLASS_COLORS),
+    thickness=2,
+)
+_LABEL_ANNOTATOR_CLASS = sv.LabelAnnotator(
+    color=sv.ColorPalette.from_hex(_CLASS_COLORS),
+    text_color=sv.Color.from_hex("#FFFFFF"),
+    text_padding=5,
+    text_thickness=1,
+    text_position=sv.Position.BOTTOM_CENTER,
+)
 
 
 @dataclass(frozen=True)
@@ -51,112 +81,91 @@ def _build_pitch_world_points(pitch_cfg: SoccerPitchConfiguration) -> np.ndarray
     return np.asarray(pitch_cfg.vertices, dtype=np.float32)
 
 
-def _tracking_color(track: Track, team_colored: bool) -> tuple[int, int, int]:
-    if track.cls_name == "Referee":
-        return (0, 255, 255)
-
-    if not team_colored:
-        if track.cls_name == "Goalkeeper":
-            return (0, 200, 0)
-        if track.cls_name == "Player":
-            return (255, 255, 0)
-        return (180, 180, 180)
-
-    if track.cls_name in {"Player", "Goalkeeper"}:
-        if track.team_id is None:
-            return (200, 200, 200)
-        if track.team_id == 0:
-            return (0, 0, 255)
-        return (255, 0, 0)
-    return (180, 180, 180)
-
-
 def _draw_tracks(
     frame: np.ndarray,
     tracks: Iterable[Track],
     include_team: bool,
     team_colored: bool,
 ) -> None:
-    frame_h, frame_w = frame.shape[:2]
+    """Annotate tracks using supervision EllipseAnnotator + LabelAnnotator."""
+    track_list = list(tracks)
+    if not track_list:
+        return
 
+    xyxy = np.array([t.bbox for t in track_list], dtype=np.float32)
+    tracker_ids = np.array(
+        [t.track_id if t.track_id >= 0 else -1 for t in track_list], dtype=int
+    )
+
+    detections = sv.Detections(xyxy=xyxy)
+    detections.tracker_id = tracker_ids
+
+    # Build labels and color lookup.
+    labels: list[str] = []
+    color_lookup: list[int] = []
+
+    for track in track_list:
+        tid = track.track_id if track.track_id >= 0 else -1
+        if team_colored:
+            # Team palette: 0=Team0, 1=Team1, 2=Referee, 3=Unassigned
+            if track.cls_name == "Referee":
+                color_lookup.append(2)
+                labels.append(str(tid) if tid >= 0 else "REF")
+            elif track.cls_name in {"Player", "Goalkeeper"}:
+                if track.team_id is not None:
+                    color_lookup.append(int(track.team_id) % 2)
+                else:
+                    color_lookup.append(3)
+                labels.append(str(tid) if tid >= 0 else "?")
+            else:
+                color_lookup.append(3)
+                labels.append(str(tid) if tid >= 0 else "?")
+        else:
+            # Class palette: 0=Player, 1=Goalkeeper, 2=Referee, 3=Other
+            if track.cls_name == "Player":
+                color_lookup.append(0)
+            elif track.cls_name == "Goalkeeper":
+                color_lookup.append(1)
+            elif track.cls_name == "Referee":
+                color_lookup.append(2)
+            else:
+                color_lookup.append(3)
+            labels.append(str(tid) if tid >= 0 else track.cls_name[:3])
+
+    color_lookup_arr = np.array(color_lookup, dtype=int)
+
+    if team_colored:
+        ellipse_ann = _ELLIPSE_ANNOTATOR_TEAM
+        label_ann = _LABEL_ANNOTATOR_TEAM
+    else:
+        ellipse_ann = _ELLIPSE_ANNOTATOR_CLASS
+        label_ann = _LABEL_ANNOTATOR_CLASS
+
+    ellipse_ann.annotate(frame, detections, custom_color_lookup=color_lookup_arr)
+    label_ann.annotate(
+        frame, detections, labels=labels, custom_color_lookup=color_lookup_arr
+    )
+
+
+def _draw_possession_indicator(
+    frame: np.ndarray,
+    tracks: Iterable[Track],
+    possessor_id: int | None,
+) -> None:
+    """Draw a FIFA-style downward triangle above the possessor's bounding box."""
+    if possessor_id is None:
+        return
     for track in tracks:
-        x1, y1, x2, y2 = track.bbox
-        color = _tracking_color(track, team_colored=team_colored)
-        foot_x, foot_y = track.foot_position
-        center = (
-            int(np.clip(round(foot_x), 1, frame_w - 2)),
-            int(np.clip(round(foot_y - 2.0), 1, frame_h - 2)),
-        )
-
-        bbox_w = max(x2 - x1, 1)
-        bbox_h = max(y2 - y1, 1)
-        ring_major = int(np.clip(round(bbox_w * 0.34), 12, 30))
-        ring_minor = int(np.clip(round(bbox_h * 0.08), 4, 10))
-        inner_major = max(ring_major - 5, 7)
-        inner_minor = max(ring_minor - 2, 2)
-
-        cv2.ellipse(
-            frame,
-            center=center,
-            axes=(ring_major, ring_minor),
-            angle=0,
-            startAngle=-5,
-            endAngle=185,
-            color=(16, 16, 16),
-            thickness=6,
-            lineType=cv2.LINE_AA,
-        )
-        cv2.ellipse(
-            frame,
-            center=center,
-            axes=(ring_major, ring_minor),
-            angle=0,
-            startAngle=-5,
-            endAngle=185,
-            color=color,
-            thickness=3,
-            lineType=cv2.LINE_AA,
-        )
-        cv2.ellipse(
-            frame,
-            center=center,
-            axes=(inner_major, inner_minor),
-            angle=0,
-            startAngle=-5,
-            endAngle=185,
-            color=(245, 245, 245),
-            thickness=1,
-            lineType=cv2.LINE_AA,
-        )
-        cv2.circle(frame, center, 3, (16, 16, 16), -1, lineType=cv2.LINE_AA)
-        cv2.circle(frame, center, 2, color, -1, lineType=cv2.LINE_AA)
-
-        label = (
-            f"{track.cls_name} #{track.track_id}"
-            if track.track_id >= 0
-            else track.cls_name
-        )
-        if (
-            include_team
-            and track.cls_name in {"Player", "Goalkeeper"}
-            and track.team_id is not None
-        ):
-            label = f"{label} T{track.team_id}"
-
-        label_anchor = (
-            int(np.clip(round(foot_x - ring_major), 0, max(frame_w - 1, 0))),
-            max(14, int(round(y1 - 8))),
-        )
-        cv2.putText(
-            frame,
-            label,
-            label_anchor,
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
-            color,
-            1,
-            lineType=cv2.LINE_AA,
-        )
+        if track.track_id == possessor_id:
+            x1, y1, x2, y2 = track.bbox
+            cx = int((x1 + x2) / 2)
+            top = int(y1) - 28
+            pts = np.array(
+                [[cx, top + 16], [cx - 8, top], [cx + 8, top]], np.int32
+            )
+            cv2.fillPoly(frame, [pts], (0, 255, 255))
+            cv2.polylines(frame, [pts], True, (0, 0, 0), 1, cv2.LINE_AA)
+            break
 
 
 def _status_text(h_status: HomographyFrameStatus) -> str:
@@ -271,7 +280,10 @@ def run_video_pipeline(
     homography_min_inlier_y_span_cm: float = 1000.0,
     homography_max_reproj_error_cm: float = 120.0,
     enable_team_assignment: bool = True,
-    ball_overlay_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    ball_overlay_fn: Optional[
+        Callable[[np.ndarray], tuple[np.ndarray, tuple[float, float] | None]]
+    ] = None,
+    enable_possession: bool = True,
     debug_keypoints: bool = False,
     debug_homography_diag: bool = False,
     debug_keypoints_last_n: int = 100,
@@ -315,6 +327,7 @@ def run_video_pipeline(
     total_output_frames: Optional[int] = None
     if total_input_frames > 0:
         total_output_frames = int(math.ceil(total_input_frames / vid_stride))
+    radar_panel_height = max(220, height // 3)
     yolo_writer = cv2.VideoWriter(
         str(yolo_video_path),
         cv2.VideoWriter_fourcc(*"mp4v"),
@@ -325,7 +338,7 @@ def run_video_pipeline(
         str(team_homography_video_path),
         cv2.VideoWriter_fourcc(*"mp4v"),
         fps,
-        (width, height),
+        (width, height + radar_panel_height),
     )
     if not yolo_writer.isOpened():
         raise RuntimeError(f"Could not open YOLO output video: {yolo_video_path}")
@@ -358,6 +371,7 @@ def run_video_pipeline(
     _want_accumulate = _want_heatmaps or _want_trajectories or _want_report
     accum_positions: dict[int, list[tuple[int, float, float]]] = {}
     accum_metadata: dict[int, tuple[str, int | None]] = {}
+    possession_tracker = PossessionTracker() if enable_possession else None
 
     try:
         for frame_data in tracker.frames(
@@ -580,15 +594,22 @@ def run_video_pipeline(
                             track.team_id,
                         )
 
+            ball_xy: tuple[float, float] | None = None
             yolo_frame = frame_data.img.copy()
             if ball_overlay_fn is not None:
-                yolo_frame = ball_overlay_fn(yolo_frame)
+                yolo_frame, ball_xy = ball_overlay_fn(yolo_frame)
             _draw_tracks(
                 yolo_frame,
                 tracks,
                 include_team=False,
                 team_colored=False,
             )
+
+            possessor_id: int | None = None
+            if possession_tracker is not None:
+                possessor_id = possession_tracker.update(tracks, ball_xy)
+
+            _draw_possession_indicator(yolo_frame, tracks, possessor_id)
             yolo_writer.write(yolo_frame)
 
             tactical_frame = frame_data.img.copy()
@@ -598,6 +619,7 @@ def run_video_pipeline(
                 include_team=enable_team_assignment,
                 team_colored=enable_team_assignment,
             )
+            _draw_possession_indicator(tactical_frame, tracks, possessor_id)
             if _should_render_keypoint_debug(
                 frame_idx=frame_data.frame_idx,
                 enabled=debug_keypoints,
@@ -612,10 +634,13 @@ def run_video_pipeline(
                     keypoints_conf=keypoints_conf,
                     conf_threshold=homography_keypoint_conf_threshold,
                 )
-            minimap_renderer.overlay(
-                tactical_frame, tracks, status_text=_status_text(h_status)
+            split_frame = minimap_renderer.render_split_panel(
+                tactical_frame,
+                tracks,
+                panel_height=radar_panel_height,
+                status_text=_status_text(h_status),
             )
-            tactical_writer.write(tactical_frame)
+            tactical_writer.write(split_frame)
     finally:
         yolo_writer.release()
         tactical_writer.release()
@@ -657,7 +682,10 @@ def run_video_pipeline(
         from src.io.generate_match_report import generate_report
 
         player_csv, team_csv = generate_report(
-            accum_positions, accum_metadata, fps, report_output_dir,
+            accum_positions,
+            accum_metadata,
+            fps,
+            report_output_dir,
         )
         print(f"Player report: {player_csv}")
         print(f"Team report: {team_csv}")
