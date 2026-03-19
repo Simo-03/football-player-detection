@@ -9,12 +9,12 @@ End-to-end football video analysis pipeline built on YOLO and OpenCV. Detects pl
 ### YOLO Tracking
 Player, goalkeeper, and referee detection with BoT-SORT tracking, ball trail overlay, and possession indicator.
 
-<!-- TODO: add 15s clip of yolo_players_referees_goalkeepers_ball.mp4 -->
+[![YOLO Tracking Demo](https://github.com/Simo-03/football-player-detection/releases/download/v1.0.0/yolo_demo_preview.gif)](https://github.com/Simo-03/football-player-detection/releases/download/v1.0.0/YOLO-demo.mp4)
 
 ### Tactical View
 Team-colored ground markers, 2D pitch minimap, possession bar, pass/turnover counts, and ball speed — all in a single split-panel output.
 
-<!-- TODO: add 15s clip of team_assignment_homography_minimap.mp4 -->
+[![Tactical View Demo](https://github.com/Simo-03/football-player-detection/releases/download/v1.0.0/tactical_demo_preview.gif)](https://github.com/Simo-03/football-player-detection/releases/download/v1.0.0/tactical-analysis-demo.mp4)
 
 ---
 
@@ -24,7 +24,7 @@ Team-colored ground markers, 2D pitch minimap, possession bar, pass/turnover cou
 |------|---------|--------------|------------|
 | `best_players_gk_ball_960_s_e502.pt` | Player / GK / Referee / Ball | YOLO11s | 960 |
 | `pitch_kpts32_y8s_640_e500_AO.pt` | Pitch keypoints (32 landmarks) | YOLOv8s-pose | 640 (run at 960) |
-| `ball_tracking_1280_e300.pt` | Ball tracker (sliced inference) | YOLO | 640 (sliced) |
+| `ball_tracking_1280_e300.pt` | Ball tracker (sliced inference) | YOLO11s | 1280 (sliced to 640x640 tiles) |
 
 Place model weights in the `models/` directory.
 
