@@ -14,6 +14,7 @@ dependencies = [
     "pandas>=2.3.3",
     "ruff>=0.14.4",
     "scikit-learn>=1.8.0",
+    "supervision>=0.27.0",
     "torch>=2.9.0",
     "ultralytics>=8.3.227",
     "wandb>=0.22.3",
