@@ -208,11 +208,7 @@ __marimo__/
 # Data
 # Ignore everything under data/
 ## Data
-data/**
-
-# Keep Roboflow dataset YAMLs only
-!data/roboflow/**/
-!data/roboflow/**/data.yaml
+data/
 
 # Demo assets (ignore for now)
 assets/
