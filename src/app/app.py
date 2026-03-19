@@ -460,7 +460,6 @@ def _draw_turnover_counts(
     )
 
 
-
 def _status_text(h_status: HomographyFrameStatus) -> str:
     if h_status.status == "valid":
         return f"H: valid ({h_status.num_points} pts)"
