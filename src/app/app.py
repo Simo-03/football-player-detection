@@ -8,7 +8,7 @@ import numpy as np
 import supervision as sv
 
 from src.analytics.homography_simple import HomographyTransformer
-from src.analytics.possession import PossessionTracker
+from src.analytics.possession import PossessionTracker, TeamPossessionTracker
 from src.analytics.team_assignment import TeamAssigner
 from src.core.pitch import SoccerPitchConfiguration
 from src.core.types import Track
@@ -160,12 +160,116 @@ def _draw_possession_indicator(
             x1, y1, x2, y2 = track.bbox
             cx = int((x1 + x2) / 2)
             top = int(y1) - 28
-            pts = np.array(
-                [[cx, top + 16], [cx - 8, top], [cx + 8, top]], np.int32
-            )
+            pts = np.array([[cx, top + 16], [cx - 8, top], [cx + 8, top]], np.int32)
             cv2.fillPoly(frame, [pts], (0, 255, 255))
             cv2.polylines(frame, [pts], True, (0, 0, 0), 1, cv2.LINE_AA)
             break
+
+
+def _draw_possession_bar(
+    panel: np.ndarray,
+    panel_height: int,
+    frame_width: int,
+    percentages: dict[int, float],
+) -> None:
+    """Draw a horizontal team possession bar on the right side of the panel."""
+    if not percentages:
+        return
+
+    pct0 = percentages.get(0, 0.0)
+    pct1 = percentages.get(1, 0.0)
+    total = pct0 + pct1
+    if total < 0.01:
+        return
+
+    # Normalize to sum to 100
+    pct0 = pct0 / total * 100.0
+    pct1 = pct1 / total * 100.0
+
+    bar_w = 300
+    bar_h = 30
+    # Position: right side of the panel, vertically centered
+    bar_x = frame_width - bar_w - 100
+    bar_y = (panel_height - bar_h) // 2
+
+    # Team 0 (pink #FF1493 → BGR: 147, 20, 255), Team 1 (cyan #00BFFF → BGR: 255, 191, 0)
+    color0 = (147, 20, 255)
+    color1 = (255, 191, 0)
+
+    split_x = int(bar_w * pct0 / 100.0)
+
+    # Draw bar segments
+    if split_x > 0:
+        cv2.rectangle(
+            panel,
+            (bar_x, bar_y),
+            (bar_x + split_x, bar_y + bar_h),
+            color0,
+            -1,
+        )
+    if split_x < bar_w:
+        cv2.rectangle(
+            panel,
+            (bar_x + split_x, bar_y),
+            (bar_x + bar_w, bar_y + bar_h),
+            color1,
+            -1,
+        )
+
+    # Border
+    cv2.rectangle(
+        panel,
+        (bar_x, bar_y),
+        (bar_x + bar_w, bar_y + bar_h),
+        (60, 60, 60),
+        1,
+        lineType=cv2.LINE_AA,
+    )
+
+    # Percentage labels
+    label0 = f"{pct0:.0f}%"
+    label1 = f"{pct1:.0f}%"
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = 0.6
+    thickness = 2
+
+    # Team 0 label (left of bar)
+    sz0 = cv2.getTextSize(label0, font, font_scale, thickness)[0]
+    cv2.putText(
+        panel,
+        label0,
+        (bar_x - sz0[0] - 6, bar_y + bar_h // 2 + sz0[1] // 2),
+        font,
+        font_scale,
+        color0,
+        thickness,
+        lineType=cv2.LINE_AA,
+    )
+
+    # Team 1 label (right of bar)
+    cv2.putText(
+        panel,
+        label1,
+        (bar_x + bar_w + 6, bar_y + bar_h // 2 + sz0[1] // 2),
+        font,
+        font_scale,
+        color1,
+        thickness,
+        lineType=cv2.LINE_AA,
+    )
+
+    # "Possession" label above the bar
+    poss_sz = cv2.getTextSize("Possession", font, 0.5, 1)[0]
+    cv2.putText(
+        panel,
+        "Possession",
+        (bar_x + bar_w // 2 - poss_sz[0] // 2, bar_y - 8),
+        font,
+        0.5,
+        (200, 200, 200),
+        1,
+        lineType=cv2.LINE_AA,
+    )
 
 
 def _status_text(h_status: HomographyFrameStatus) -> str:
@@ -372,6 +476,11 @@ def run_video_pipeline(
     accum_positions: dict[int, list[tuple[int, float, float]]] = {}
     accum_metadata: dict[int, tuple[str, int | None]] = {}
     possession_tracker = PossessionTracker() if enable_possession else None
+    team_possession_tracker = (
+        TeamPossessionTracker()
+        if enable_possession and enable_team_assignment
+        else None
+    )
 
     try:
         for frame_data in tracker.frames(
@@ -609,6 +718,9 @@ def run_video_pipeline(
             if possession_tracker is not None:
                 possessor_id = possession_tracker.update(tracks, ball_xy)
 
+            if team_possession_tracker is not None:
+                team_possession_tracker.update(possessor_id, tracks)
+
             _draw_possession_indicator(yolo_frame, tracks, possessor_id)
             yolo_writer.write(yolo_frame)
 
@@ -640,10 +752,22 @@ def run_video_pipeline(
                 panel_height=radar_panel_height,
                 status_text=_status_text(h_status),
             )
+            if team_possession_tracker is not None:
+                _draw_possession_bar(
+                    split_frame[height:],  # panel portion only
+                    radar_panel_height,
+                    width,
+                    team_possession_tracker.percentages(),
+                )
             tactical_writer.write(split_frame)
     finally:
         yolo_writer.release()
         tactical_writer.release()
+
+    if team_possession_tracker is not None:
+        pcts = team_possession_tracker.percentages()
+        parts = [f"Team {tid}: {pct:.1f}%" for tid, pct in sorted(pcts.items())]
+        print(f"Possession: {', '.join(parts) if parts else 'N/A'}")
 
     if _want_heatmaps and accum_positions:
         from src.io.generate_player_heatmap import generate_heatmaps

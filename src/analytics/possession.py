@@ -96,3 +96,46 @@ class PossessionTracker:
                     self.possessor_id = candidate
 
         return self.possessor_id
+
+
+class TeamPossessionTracker:
+    """Map player-level possession to team-level with smoothing and frame counting."""
+
+    def __init__(self, hold_frames: int = 10):
+        self.hold_frames = hold_frames
+        self.team_id: Optional[int] = None
+        self._no_team_count: int = 0
+        self.team_frame_counts: dict[int, int] = {}
+
+    def update(self, possessor_id: Optional[int], tracks: list[Track]) -> Optional[int]:
+        """Returns current possessing team_id or None. Increments frame counters."""
+        frame_team: Optional[int] = None
+        if possessor_id is not None:
+            for track in tracks:
+                if track.track_id == possessor_id and track.team_id is not None:
+                    frame_team = track.team_id
+                    break
+
+        if frame_team is not None:
+            self.team_id = frame_team
+            self._no_team_count = 0
+        else:
+            self._no_team_count += 1
+            if self._no_team_count >= self.hold_frames:
+                self.team_id = None
+
+        if self.team_id is not None:
+            self.team_frame_counts[self.team_id] = (
+                self.team_frame_counts.get(self.team_id, 0) + 1
+            )
+
+        return self.team_id
+
+    def percentages(self) -> dict[int, float]:
+        """Return {team_id: percentage} for all teams seen."""
+        total = sum(self.team_frame_counts.values())
+        if total == 0:
+            return {}
+        return {
+            tid: count / total * 100.0 for tid, count in self.team_frame_counts.items()
+        }
