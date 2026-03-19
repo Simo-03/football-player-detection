@@ -292,6 +292,11 @@ def build_parser(project_root: Path) -> argparse.ArgumentParser:
         action="store_true",
         help="Generate player/team summary CSVs (player_summary.csv, team_summary.csv).",
     )
+    parser.add_argument(
+        "--pass-network",
+        action="store_true",
+        help="Generate per-team pass network PNG images.",
+    )
     return parser
 
 
@@ -391,6 +396,8 @@ def main() -> None:
 
     report_dir = run_output_dir if args.report else None
 
+    pass_network_dir = run_output_dir / "pass_network" if args.pass_network else None
+
     processed_frames = run_video_pipeline(
         video_path=video_path,
         tracker=tracker,
@@ -417,6 +424,7 @@ def main() -> None:
         trajectory_top_k=args.trajectory_top_k,
         trajectory_track_ids=args.trajectory_track,
         report_output_dir=report_dir,
+        pass_network_output_dir=pass_network_dir,
     )
 
     print(f"Processed frames: {processed_frames}")

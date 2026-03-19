@@ -4,16 +4,15 @@ import cv2
 import supervision as sv
 
 
-
 class BallAnnotator:
     def __init__(self, radius: int, buffer_size: int = 5, thickness: int = 2) -> None:
         self.radius = radius
         self.thickness = thickness
-        self.buffer = deque(maxlen=buffer_size) 
+        self.buffer = deque(maxlen=buffer_size)
         self.color_palette = sv.ColorPalette.from_matplotlib("jet", buffer_size)
 
     def interpolate_radius(self, i: int, max_i: int) -> int:
-        if max_i ==  1:
+        if max_i == 1:
             return self.radius
         return int(1 + i * (self.radius - 1) / (max_i - 1))
 
@@ -39,7 +38,7 @@ class BallAnnotator:
                     center=tuple(center),
                     radius=interpolated_radius,
                     color=color.as_bgr(),
-                    thickness=self.thickness
+                    thickness=self.thickness,
                 )
         return frame
 
@@ -55,6 +54,7 @@ class BallTracker:
     Attributes:
         buffer (collections.deque): A deque buffer to store recent ball positions.
     """
+
     def __init__(self, buffer_size: int = 10):
         self.buffer = deque(maxlen=buffer_size)
 

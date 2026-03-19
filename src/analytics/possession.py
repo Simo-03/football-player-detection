@@ -21,10 +21,10 @@ class PossessionTracker:
 
     def __init__(
         self,
-        max_distance_px: float = 120.0,
-        confirm_frames: int = 3,
+        max_distance_px: float = 100.0,
+        confirm_frames: int = 5,
         lose_frames: int = 5,
-        switch_frames: int = 4,
+        switch_frames: int = 8,
     ):
         self.max_distance_px = max_distance_px
         self.confirm_frames = confirm_frames

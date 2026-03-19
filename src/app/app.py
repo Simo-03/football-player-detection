@@ -1,3 +1,4 @@
+from collections import deque
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -8,6 +9,7 @@ import numpy as np
 import supervision as sv
 
 from src.analytics.homography_simple import HomographyTransformer
+from src.analytics.pass_detection import PassDetector
 from src.analytics.possession import PossessionTracker, TeamPossessionTracker
 from src.analytics.team_assignment import TeamAssigner
 from src.core.pitch import SoccerPitchConfiguration
@@ -272,6 +274,193 @@ def _draw_possession_bar(
     )
 
 
+def _draw_pass_counts(
+    panel: np.ndarray,
+    panel_height: int,
+    frame_width: int,
+    pass_summary: dict[int, dict[str, int]],
+) -> None:
+    """Draw team pass totals below the possession bar in a matching style."""
+    color0 = (147, 20, 255)  # pink BGR
+    color1 = (255, 191, 0)  # cyan BGR
+    font = cv2.FONT_HERSHEY_SIMPLEX
+
+    count0 = pass_summary.get(0, {}).get("completed", 0)
+    count1 = pass_summary.get(1, {}).get("completed", 0)
+
+    # Match the possession bar's horizontal position
+    bar_w = 300
+    bar_h = 30
+    bar_x = frame_width - bar_w - 100
+    # Possession bar is at y = (panel_height - bar_h) // 2
+    # Place passes bar below it with some spacing
+    poss_bar_y = (panel_height - bar_h) // 2
+    pass_y = poss_bar_y + bar_h + 30
+
+    # "Passes" label above the bar
+    hdr_sz = cv2.getTextSize("Passes", font, 0.5, 1)[0]
+    cv2.putText(
+        panel,
+        "Passes",
+        (bar_x + bar_w // 2 - hdr_sz[0] // 2, pass_y - 8),
+        font,
+        0.5,
+        (200, 200, 200),
+        1,
+        lineType=cv2.LINE_AA,
+    )
+
+    # Draw split bar — each half shows the team count
+    half_w = bar_w // 2
+    gap = 2  # small gap between the two halves
+
+    # Team 0 box (left half)
+    cv2.rectangle(
+        panel,
+        (bar_x, pass_y),
+        (bar_x + half_w - gap, pass_y + bar_h),
+        color0,
+        -1,
+    )
+    # Team 1 box (right half)
+    cv2.rectangle(
+        panel,
+        (bar_x + half_w + gap, pass_y),
+        (bar_x + bar_w, pass_y + bar_h),
+        color1,
+        -1,
+    )
+
+    # Count labels centered in each half
+    label0 = str(count0)
+    label1 = str(count1)
+    font_scale = 0.65
+    thickness = 2
+    text_color = (255, 255, 255)
+
+    sz0 = cv2.getTextSize(label0, font, font_scale, thickness)[0]
+    sz1 = cv2.getTextSize(label1, font, font_scale, thickness)[0]
+
+    cv2.putText(
+        panel,
+        label0,
+        (
+            bar_x + (half_w - gap) // 2 - sz0[0] // 2,
+            pass_y + bar_h // 2 + sz0[1] // 2,
+        ),
+        font,
+        font_scale,
+        text_color,
+        thickness,
+        lineType=cv2.LINE_AA,
+    )
+    cv2.putText(
+        panel,
+        label1,
+        (
+            bar_x + half_w + gap + (half_w - gap) // 2 - sz1[0] // 2,
+            pass_y + bar_h // 2 + sz1[1] // 2,
+        ),
+        font,
+        font_scale,
+        text_color,
+        thickness,
+        lineType=cv2.LINE_AA,
+    )
+
+
+def _draw_turnover_counts(
+    panel: np.ndarray,
+    panel_height: int,
+    frame_width: int,
+    turnover_summary: dict[int, dict[str, int]],
+) -> None:
+    """Draw team turnover totals below the passes bar in a matching style."""
+    color0 = (147, 20, 255)  # pink BGR
+    color1 = (255, 191, 0)  # cyan BGR
+    font = cv2.FONT_HERSHEY_SIMPLEX
+
+    count0 = turnover_summary.get(0, {}).get("lost", 0)
+    count1 = turnover_summary.get(1, {}).get("lost", 0)
+
+    bar_w = 300
+    bar_h = 30
+    bar_x = frame_width - bar_w - 100
+    poss_bar_y = (panel_height - bar_h) // 2
+    pass_y = poss_bar_y + bar_h + 30
+    turnover_y = pass_y + bar_h + 30
+
+    # "Turnovers" label above the bar
+    hdr_sz = cv2.getTextSize("Turnovers", font, 0.5, 1)[0]
+    cv2.putText(
+        panel,
+        "Turnovers",
+        (bar_x + bar_w // 2 - hdr_sz[0] // 2, turnover_y - 8),
+        font,
+        0.5,
+        (200, 200, 200),
+        1,
+        lineType=cv2.LINE_AA,
+    )
+
+    half_w = bar_w // 2
+    gap = 2
+
+    # Team 0 box (left half)
+    cv2.rectangle(
+        panel,
+        (bar_x, turnover_y),
+        (bar_x + half_w - gap, turnover_y + bar_h),
+        color0,
+        -1,
+    )
+    # Team 1 box (right half)
+    cv2.rectangle(
+        panel,
+        (bar_x + half_w + gap, turnover_y),
+        (bar_x + bar_w, turnover_y + bar_h),
+        color1,
+        -1,
+    )
+
+    label0 = str(count0)
+    label1 = str(count1)
+    font_scale = 0.65
+    thickness = 2
+    text_color = (255, 255, 255)
+
+    sz0 = cv2.getTextSize(label0, font, font_scale, thickness)[0]
+    sz1 = cv2.getTextSize(label1, font, font_scale, thickness)[0]
+
+    cv2.putText(
+        panel,
+        label0,
+        (
+            bar_x + (half_w - gap) // 2 - sz0[0] // 2,
+            turnover_y + bar_h // 2 + sz0[1] // 2,
+        ),
+        font,
+        font_scale,
+        text_color,
+        thickness,
+        lineType=cv2.LINE_AA,
+    )
+    cv2.putText(
+        panel,
+        label1,
+        (
+            bar_x + half_w + gap + (half_w - gap) // 2 - sz1[0] // 2,
+            turnover_y + bar_h // 2 + sz1[1] // 2,
+        ),
+        font,
+        font_scale,
+        text_color,
+        thickness,
+        lineType=cv2.LINE_AA,
+    )
+
+
+
 def _status_text(h_status: HomographyFrameStatus) -> str:
     if h_status.status == "valid":
         return f"H: valid ({h_status.num_points} pts)"
@@ -404,6 +593,7 @@ def run_video_pipeline(
     trajectory_top_k: int = 3,
     trajectory_track_ids: Optional[list[int]] = None,
     report_output_dir: Optional[Path] = None,
+    pass_network_output_dir: Optional[Path] = None,
 ) -> int:
     if vid_stride < 1:
         raise ValueError("vid_stride must be >= 1")
@@ -431,7 +621,7 @@ def run_video_pipeline(
     total_output_frames: Optional[int] = None
     if total_input_frames > 0:
         total_output_frames = int(math.ceil(total_input_frames / vid_stride))
-    radar_panel_height = max(220, height // 3)
+    radar_panel_height = max(280, height // 3)
     yolo_writer = cv2.VideoWriter(
         str(yolo_video_path),
         cv2.VideoWriter_fourcc(*"mp4v"),
@@ -472,7 +662,10 @@ def run_video_pipeline(
     )
     _want_trajectories = trajectory_output_dir is not None
     _want_report = report_output_dir is not None
-    _want_accumulate = _want_heatmaps or _want_trajectories or _want_report
+    _want_pass_network = pass_network_output_dir is not None
+    _want_accumulate = (
+        _want_heatmaps or _want_trajectories or _want_report or _want_pass_network
+    )
     accum_positions: dict[int, list[tuple[int, float, float]]] = {}
     accum_metadata: dict[int, tuple[str, int | None]] = {}
     possession_tracker = PossessionTracker() if enable_possession else None
@@ -481,6 +674,13 @@ def run_video_pipeline(
         if enable_possession and enable_team_assignment
         else None
     )
+    pass_detector = (
+        PassDetector() if enable_possession and enable_team_assignment else None
+    )
+
+    ball_pos_buffer: deque[tuple[float, float] | None] = deque(maxlen=5)
+    effective_dt = vid_stride / fps
+    ball_speed_kmh: float | None = None
 
     try:
         for frame_data in tracker.frames(
@@ -714,12 +914,36 @@ def run_video_pipeline(
                 team_colored=False,
             )
 
+            # Ball velocity calculation
+            ball_pos_buffer.append(ball_xy)
+            if (
+                len(ball_pos_buffer) >= 2
+                and ball_pos_buffer[-1] is not None
+                and ball_pos_buffer[-2] is not None
+                and homography_transformer is not None
+            ):
+                pts = np.array(
+                    [ball_pos_buffer[-2], ball_pos_buffer[-1]], dtype=np.float32
+                )
+                pitch_pts = homography_transformer.transform_points(pts)
+                if np.isfinite(pitch_pts).all():
+                    dist_cm = float(np.linalg.norm(pitch_pts[1] - pitch_pts[0]))
+                    speed_cms = dist_cm / effective_dt
+                    ball_speed_kmh = speed_cms * 0.036  # cm/s → km/h
+                else:
+                    ball_speed_kmh = None
+            else:
+                ball_speed_kmh = None
+
             possessor_id: int | None = None
             if possession_tracker is not None:
                 possessor_id = possession_tracker.update(tracks, ball_xy)
 
             if team_possession_tracker is not None:
                 team_possession_tracker.update(possessor_id, tracks)
+
+            if pass_detector is not None:
+                pass_detector.update(possessor_id, tracks, frame_data.frame_idx)
 
             _draw_possession_indicator(yolo_frame, tracks, possessor_id)
             yolo_writer.write(yolo_frame)
@@ -751,6 +975,7 @@ def run_video_pipeline(
                 tracks,
                 panel_height=radar_panel_height,
                 status_text=_status_text(h_status),
+                ball_speed_kmh=ball_speed_kmh,
             )
             if team_possession_tracker is not None:
                 _draw_possession_bar(
@@ -758,6 +983,19 @@ def run_video_pipeline(
                     radar_panel_height,
                     width,
                     team_possession_tracker.percentages(),
+                )
+            if pass_detector is not None:
+                _draw_pass_counts(
+                    split_frame[height:],  # panel portion only
+                    radar_panel_height,
+                    width,
+                    pass_detector.summary(),
+                )
+                _draw_turnover_counts(
+                    split_frame[height:],
+                    radar_panel_height,
+                    width,
+                    pass_detector.turnover_summary(),
                 )
             tactical_writer.write(split_frame)
     finally:
@@ -768,6 +1006,17 @@ def run_video_pipeline(
         pcts = team_possession_tracker.percentages()
         parts = [f"Team {tid}: {pct:.1f}%" for tid, pct in sorted(pcts.items())]
         print(f"Possession: {', '.join(parts) if parts else 'N/A'}")
+
+    if pass_detector is not None:
+        summary = pass_detector.summary()
+        parts = [f"Team {tid}: {s['completed']}" for tid, s in sorted(summary.items())]
+        print(f"Passes: {', '.join(parts) if parts else 'N/A'}")
+
+        t_summary = pass_detector.turnover_summary()
+        t_parts = [
+            f"Team {tid}: {s['lost']} lost" for tid, s in sorted(t_summary.items())
+        ]
+        print(f"Turnovers: {', '.join(t_parts) if t_parts else 'N/A'}")
 
     if _want_heatmaps and accum_positions:
         from src.io.generate_player_heatmap import generate_heatmaps
@@ -813,5 +1062,18 @@ def run_video_pipeline(
         )
         print(f"Player report: {player_csv}")
         print(f"Team report: {team_csv}")
+
+    if _want_pass_network and pass_detector is not None and pass_detector.passes:
+        from src.io.generate_pass_network import generate_pass_network
+
+        n = generate_pass_network(
+            passes=pass_detector.passes,
+            accum_positions=accum_positions,
+            accum_metadata=accum_metadata,
+            pitch_cfg=pitch_cfg,
+            output_dir=pass_network_output_dir,
+        )
+        if n > 0:
+            print(f"Generated {n} pass network image(s) in {pass_network_output_dir}")
 
     return processed_frames

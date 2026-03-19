@@ -240,6 +240,7 @@ class MinimapRenderer:
         tracks: List[Track],
         panel_height: int = 200,
         status_text: Optional[str] = None,
+        ball_speed_kmh: Optional[float] = None,
     ) -> np.ndarray:
         """Return a new image: video frame on top, dark panel with radar below."""
         h_frame, w_frame = frame.shape[:2]
@@ -317,6 +318,20 @@ class MinimapRenderer:
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.5,
                 (200, 200, 200),
+                1,
+                lineType=cv2.LINE_AA,
+            )
+
+        # Ball speed below status text.
+        if ball_speed_kmh is not None:
+            speed_label = f"Ball: {ball_speed_kmh:.0f} km/h"
+            cv2.putText(
+                panel,
+                speed_label,
+                (12, panel_height // 2 + 25),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.5,
+                (0, 255, 255),
                 1,
                 lineType=cv2.LINE_AA,
             )
