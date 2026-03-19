@@ -110,7 +110,11 @@ def _track_metrics(
                 num_segments_used = int(len(speeds))
                 total_distance_m = float(dist.sum())
                 total_elapsed_s = float(dt.sum())
-                avg_speed_mps = float(total_distance_m / total_elapsed_s) if total_elapsed_s > 0 else 0.0
+                avg_speed_mps = (
+                    float(total_distance_m / total_elapsed_s)
+                    if total_elapsed_s > 0
+                    else 0.0
+                )
 
                 i_max = int(np.argmax(speeds))
                 max_speed_mps = float(speeds[i_max])
@@ -147,7 +151,9 @@ def _track_metrics(
         "max_speed_mps_capped": float(max_speed_mps_capped),
         "avg_abs_accel_mps2": float(avg_abs_accel_mps2),
         "p95_abs_accel_mps2": float(p95_abs_accel_mps2),
-        "top_speed_time_s": float(top_speed_time_s) if np.isfinite(top_speed_time_s) else np.nan,
+        "top_speed_time_s": float(top_speed_time_s)
+        if np.isfinite(top_speed_time_s)
+        else np.nan,
         "_movement_elapsed_s": float(total_elapsed_s),
         "num_segments_used": int(num_segments_used),
         "num_segments_skipped_gap": int(num_segments_skipped_gap),
@@ -260,11 +266,19 @@ def build_team_summary(
         median_player_distance_m = float(g["distance_m"].median())
 
         elapsed_s = float(g["_movement_elapsed_s"].sum())
-        mean_team_speed_mps = float(total_distance_m / elapsed_s) if elapsed_s > 0 else 0.0
+        mean_team_speed_mps = (
+            float(total_distance_m / elapsed_s) if elapsed_s > 0 else 0.0
+        )
 
         team_active = active[active["stable_team_id"] == team_id]
-        per_frame_counts = team_active.groupby("frame")["track_id"].nunique().reindex(full_frame_index, fill_value=0)
-        avg_active_players_per_frame = float(per_frame_counts.mean()) if len(per_frame_counts) else 0.0
+        per_frame_counts = (
+            team_active.groupby("frame")["track_id"]
+            .nunique()
+            .reindex(full_frame_index, fill_value=0)
+        )
+        avg_active_players_per_frame = (
+            float(per_frame_counts.mean()) if len(per_frame_counts) else 0.0
+        )
 
         rows.append(
             {
@@ -281,10 +295,145 @@ def build_team_summary(
     return pd.DataFrame(rows).sort_values("team_id").reset_index(drop=True)
 
 
+def generate_report(
+    track_positions: dict[int, list[tuple[int, float, float]]],
+    track_metadata: dict[int, tuple[str, int | None]],
+    fps: float,
+    output_dir: Path,
+    *,
+    min_reliable_frames: int = 25,
+    max_gap_frames: int = 5,
+    ema_alpha: float = 0.3,
+    max_step_m_per_frame: float = 2.0,
+    speed_cap_mps: float | None = 12.0,
+) -> tuple[Path, Path]:
+    """Build player/team summary CSVs from in-memory accumulated positions.
+
+    Parameters
+    ----------
+    track_positions : dict mapping track_id → list of (frame_idx, x_cm, y_cm)
+    track_metadata  : dict mapping track_id → (cls_name, team_id)
+    fps             : video frames per second
+    output_dir      : directory to write CSVs into
+
+    Returns
+    -------
+    (player_csv_path, team_csv_path)
+    """
+    rows = []
+    for track_id, samples in track_positions.items():
+        cls_name, team_id = track_metadata.get(track_id, ("Player", None))
+        for frame_idx, x_cm, y_cm in samples:
+            rows.append(
+                {
+                    "frame": frame_idx,
+                    "track_id": track_id,
+                    "cls_name": cls_name,
+                    "team_id": int(team_id) if team_id is not None else -1,
+                    "pitch_x_m": x_cm / 100.0,
+                    "pitch_y_m": y_cm / 100.0,
+                    "_pitch_valid": True,
+                }
+            )
+
+    if not rows:
+        empty_player = pd.DataFrame(
+            columns=[
+                "track_id",
+                "team_id",
+                "frames_seen",
+                "seconds_seen",
+                "distance_m",
+                "avg_speed_mps",
+                "max_speed_mps",
+            ]
+        )
+        empty_team = pd.DataFrame(
+            columns=["team_id", "total_distance_m", "players_used"]
+        )
+        output_dir.mkdir(parents=True, exist_ok=True)
+        player_csv = output_dir / "player_summary.csv"
+        team_csv = output_dir / "team_summary.csv"
+        empty_player.to_csv(player_csv, index=False)
+        empty_team.to_csv(team_csv, index=False)
+        return player_csv, team_csv
+
+    df = pd.DataFrame(rows)
+
+    player_summary = build_player_summary(
+        df,
+        fps=fps,
+        max_gap_frames=max_gap_frames,
+        ema_alpha=ema_alpha,
+        max_step_m_per_frame=max_step_m_per_frame,
+        min_reliable_frames=min_reliable_frames,
+        speed_cap_mps=speed_cap_mps,
+    )
+
+    team_summary = build_team_summary(
+        filtered_df=df,
+        player_summary=player_summary,
+        reliable_only=True,
+    )
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    player_csv = output_dir / "player_summary.csv"
+    team_csv = output_dir / "team_summary.csv"
+
+    player_summary.to_csv(
+        player_csv,
+        index=False,
+        columns=[
+            "track_id",
+            "team_id",
+            "frames_seen",
+            "seconds_seen",
+            "distance_m",
+            "avg_speed_mps",
+            "max_speed_mps",
+            "max_speed_mps_capped",
+            "avg_accel_mps2",
+            "p95_accel_mps2",
+            "top_speed_time_s",
+            "is_reliable",
+            "num_segments_used",
+            "num_segments_skipped_gap",
+            "num_segments_skipped_step",
+            "num_speed_clipped",
+        ],
+    )
+    team_summary.to_csv(
+        team_csv,
+        index=False,
+        columns=[
+            "team_id",
+            "total_distance_m",
+            "mean_player_distance_m",
+            "median_player_distance_m",
+            "mean_team_speed_mps",
+            "avg_active_players_per_frame",
+            "players_used",
+        ],
+    )
+
+    print(f"Wrote player summary: {player_csv}")
+    print(f"Wrote team summary: {team_csv}")
+    print(f"Players: {len(player_summary)} | Teams: {len(team_summary)}")
+
+    return player_csv, team_csv
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate player/team match reports from tracks.csv")
+    parser = argparse.ArgumentParser(
+        description="Generate player/team match reports from tracks.csv"
+    )
     parser.add_argument("--tracks", required=True, help="Path to tracks.csv")
-    parser.add_argument("--fps", type=float, default=25.0, help="Video FPS used for time-based metrics (default: 25.0)")
+    parser.add_argument(
+        "--fps",
+        type=float,
+        default=25.0,
+        help="Video FPS used for time-based metrics (default: 25.0)",
+    )
     parser.add_argument(
         "--classes",
         default="Player,Goalkeeper",
@@ -335,13 +484,17 @@ def main() -> None:
     if args.fps <= 0:
         raise ValueError(f"--fps must be > 0, got {args.fps}")
     if args.min_reliable_frames <= 0:
-        raise ValueError(f"--min-reliable-frames must be > 0, got {args.min_reliable_frames}")
+        raise ValueError(
+            f"--min-reliable-frames must be > 0, got {args.min_reliable_frames}"
+        )
     if args.max_gap_frames <= 0:
         raise ValueError(f"--max-gap-frames must be > 0, got {args.max_gap_frames}")
     if not (0.0 < args.ema_alpha <= 1.0):
         raise ValueError(f"--ema-alpha must be in (0, 1], got {args.ema_alpha}")
     if args.max_step_m_per_frame < 0:
-        raise ValueError(f"--max-step-m-per-frame must be >= 0, got {args.max_step_m_per_frame}")
+        raise ValueError(
+            f"--max-step-m-per-frame must be >= 0, got {args.max_step_m_per_frame}"
+        )
 
     speed_cap_mps = args.speed_cap_mps if args.speed_cap_mps > 0 else None
 
@@ -356,7 +509,11 @@ def main() -> None:
 
     classes = _parse_classes(args.classes)
     df = pd.read_csv(tracks_path)
-    _require_columns(df, ["frame", "track_id", "cls_name", "team_id", "pitch_x_m", "pitch_y_m"], str(tracks_path))
+    _require_columns(
+        df,
+        ["frame", "track_id", "cls_name", "team_id", "pitch_x_m", "pitch_y_m"],
+        str(tracks_path),
+    )
 
     d = df[df["cls_name"].isin(classes)].copy()
     d["frame"] = pd.to_numeric(d["frame"], errors="coerce").fillna(-1).astype(int)

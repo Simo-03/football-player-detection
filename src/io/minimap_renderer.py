@@ -18,21 +18,45 @@ class MinimapRenderer:
         minimap_width_px: int = 360,
         minimap_height_px: int = 232,
         margin_px: int = 20,
+        units_per_meter: float = 1.0,
     ):
         self.pitch_length_m = pitch_length_m
         self.pitch_width_m = pitch_width_m
         self.minimap_width_px = minimap_width_px
         self.minimap_height_px = minimap_height_px
         self.margin_px = margin_px
+        self.units_per_meter = units_per_meter
 
         self._base_canvas = self._build_pitch_canvas()
 
+    def _m_to_units(self, value_m: float) -> float:
+        return value_m * self.units_per_meter
+
     def _world_to_canvas(self, x_m: float, y_m: float) -> Tuple[int, int]:
-        x = int(np.clip((x_m / self.pitch_length_m) * (self.minimap_width_px - 1), 0, self.minimap_width_px - 1))
-        y = int(np.clip((y_m / self.pitch_width_m) * (self.minimap_height_px - 1), 0, self.minimap_height_px - 1))
+        x = int(
+            np.clip(
+                (x_m / self.pitch_length_m) * (self.minimap_width_px - 1),
+                0,
+                self.minimap_width_px - 1,
+            )
+        )
+        y = int(
+            np.clip(
+                (y_m / self.pitch_width_m) * (self.minimap_height_px - 1),
+                0,
+                self.minimap_height_px - 1,
+            )
+        )
         return x, y
 
-    def _draw_line_m(self, canvas: np.ndarray, p1_m: Tuple[float, float], p2_m: Tuple[float, float], color, thickness=1):
+    def _draw_line_m(
+        self,
+        canvas: np.ndarray,
+        p1_m: Tuple[float, float],
+        p2_m: Tuple[float, float],
+        color,
+        thickness=1,
+    ):
         p1 = self._world_to_canvas(*p1_m)
         p2 = self._world_to_canvas(*p2_m)
         cv2.line(canvas, p1, p2, color, thickness, lineType=cv2.LINE_AA)
@@ -52,11 +76,23 @@ class MinimapRenderer:
         cv2.rectangle(canvas, p1, p2, color, thickness, lineType=cv2.LINE_AA)
 
     def _build_pitch_canvas(self) -> np.ndarray:
-        canvas = np.full((self.minimap_height_px, self.minimap_width_px, 3), (38, 130, 56), dtype=np.uint8)
+        canvas = np.full(
+            (self.minimap_height_px, self.minimap_width_px, 3),
+            (38, 130, 56),
+            dtype=np.uint8,
+        )
         line_color = (240, 240, 240)
 
         # Outer boundary.
-        self._draw_rect_m(canvas, 0.0, 0.0, self.pitch_length_m, self.pitch_width_m, line_color, thickness=2)
+        self._draw_rect_m(
+            canvas,
+            0.0,
+            0.0,
+            self.pitch_length_m,
+            self.pitch_width_m,
+            line_color,
+            thickness=2,
+        )
 
         # Halfway line.
         self._draw_line_m(
@@ -68,22 +104,64 @@ class MinimapRenderer:
         )
 
         # Center circle and spot.
-        center = self._world_to_canvas(self.pitch_length_m / 2.0, self.pitch_width_m / 2.0)
-        radius_px = int((9.15 / self.pitch_length_m) * (self.minimap_width_px - 1))
-        cv2.circle(canvas, center, max(radius_px, 1), line_color, 1, lineType=cv2.LINE_AA)
+        center = self._world_to_canvas(
+            self.pitch_length_m / 2.0, self.pitch_width_m / 2.0
+        )
+        radius_px = int(
+            (self._m_to_units(9.15) / self.pitch_length_m) * (self.minimap_width_px - 1)
+        )
+        cv2.circle(
+            canvas, center, max(radius_px, 1), line_color, 1, lineType=cv2.LINE_AA
+        )
         cv2.circle(canvas, center, 2, line_color, -1, lineType=cv2.LINE_AA)
 
         # Penalty boxes.
-        self._draw_rect_m(canvas, 0.0, 13.84, 16.5, 54.16, line_color, thickness=1)
-        self._draw_rect_m(canvas, self.pitch_length_m - 16.5, 13.84, self.pitch_length_m, 54.16, line_color, thickness=1)
+        self._draw_rect_m(
+            canvas,
+            0.0,
+            self._m_to_units(13.84),
+            self._m_to_units(16.5),
+            self._m_to_units(54.16),
+            line_color,
+            thickness=1,
+        )
+        self._draw_rect_m(
+            canvas,
+            self.pitch_length_m - self._m_to_units(16.5),
+            self._m_to_units(13.84),
+            self.pitch_length_m,
+            self._m_to_units(54.16),
+            line_color,
+            thickness=1,
+        )
 
         # Goal boxes.
-        self._draw_rect_m(canvas, 0.0, 24.84, 5.5, 43.16, line_color, thickness=1)
-        self._draw_rect_m(canvas, self.pitch_length_m - 5.5, 24.84, self.pitch_length_m, 43.16, line_color, thickness=1)
+        self._draw_rect_m(
+            canvas,
+            0.0,
+            self._m_to_units(24.84),
+            self._m_to_units(5.5),
+            self._m_to_units(43.16),
+            line_color,
+            thickness=1,
+        )
+        self._draw_rect_m(
+            canvas,
+            self.pitch_length_m - self._m_to_units(5.5),
+            self._m_to_units(24.84),
+            self.pitch_length_m,
+            self._m_to_units(43.16),
+            line_color,
+            thickness=1,
+        )
 
         # Penalty spots.
-        left_pen = self._world_to_canvas(11.0, self.pitch_width_m / 2.0)
-        right_pen = self._world_to_canvas(self.pitch_length_m - 11.0, self.pitch_width_m / 2.0)
+        left_pen = self._world_to_canvas(
+            self._m_to_units(11.0), self.pitch_width_m / 2.0
+        )
+        right_pen = self._world_to_canvas(
+            self.pitch_length_m - self._m_to_units(11.0), self.pitch_width_m / 2.0
+        )
         cv2.circle(canvas, left_pen, 2, line_color, -1, lineType=cv2.LINE_AA)
         cv2.circle(canvas, right_pen, 2, line_color, -1, lineType=cv2.LINE_AA)
 
@@ -100,14 +178,16 @@ class MinimapRenderer:
             return (0, 0, 255)
         return (255, 0, 0)
 
-    def draw_minimap(self, tracks: List[Track], status_text: Optional[str] = None) -> np.ndarray:
+    def draw_minimap(
+        self, tracks: List[Track], status_text: Optional[str] = None
+    ) -> np.ndarray:
         canvas = self._base_canvas.copy()
 
         for track in tracks:
-            if track.pitch_x_m is None or track.pitch_y_m is None:
+            if track.pitch_x_cm is None or track.pitch_y_cm is None:
                 continue
 
-            x_px, y_px = self._world_to_canvas(track.pitch_x_m, track.pitch_y_m)
+            x_px, y_px = self._world_to_canvas(track.pitch_x_cm, track.pitch_y_cm)
             color = self._track_color(track)
 
             if track.cls_name == "Ball":
@@ -131,7 +211,9 @@ class MinimapRenderer:
 
         return canvas
 
-    def overlay(self, frame: np.ndarray, tracks: List[Track], status_text: Optional[str] = None) -> np.ndarray:
+    def overlay(
+        self, frame: np.ndarray, tracks: List[Track], status_text: Optional[str] = None
+    ) -> np.ndarray:
         minimap = self.draw_minimap(tracks=tracks, status_text=status_text)
         h_map, w_map = minimap.shape[:2]
         h_frame, w_frame = frame.shape[:2]
@@ -141,6 +223,118 @@ class MinimapRenderer:
         if x0 + w_map > w_frame:
             x0 = max(w_frame - w_map, 0)
 
-        frame[y0:y0 + h_map, x0:x0 + w_map] = minimap
-        cv2.rectangle(frame, (x0, y0), (x0 + w_map, y0 + h_map), (0, 0, 0), 2, lineType=cv2.LINE_AA)
+        frame[y0 : y0 + h_map, x0 : x0 + w_map] = minimap
+        cv2.rectangle(
+            frame,
+            (x0, y0),
+            (x0 + w_map, y0 + h_map),
+            (0, 0, 0),
+            2,
+            lineType=cv2.LINE_AA,
+        )
         return frame
+
+    def render_split_panel(
+        self,
+        frame: np.ndarray,
+        tracks: List[Track],
+        panel_height: int = 200,
+        status_text: Optional[str] = None,
+        ball_speed_kmh: Optional[float] = None,
+    ) -> np.ndarray:
+        """Return a new image: video frame on top, dark panel with radar below."""
+        h_frame, w_frame = frame.shape[:2]
+
+        # Build a larger minimap that fits the panel with padding.
+        pad = 12
+        map_h = panel_height - 2 * pad
+        # Pitch aspect ratio: length / width.
+        pitch_aspect = self.pitch_length_m / self.pitch_width_m
+        map_w = int(map_h * pitch_aspect)
+        if map_w > w_frame - 2 * pad:
+            map_w = w_frame - 2 * pad
+            map_h = int(map_w / pitch_aspect)
+
+        # Render pitch canvas at the panel size.
+        old_w, old_h = self.minimap_width_px, self.minimap_height_px
+        self.minimap_width_px = map_w
+        self.minimap_height_px = map_h
+        scaled_canvas = self._build_pitch_canvas()
+        self.minimap_width_px = old_w
+        self.minimap_height_px = old_h
+
+        # Draw tracks onto scaled canvas.
+        for track in tracks:
+            if track.pitch_x_cm is None or track.pitch_y_cm is None:
+                continue
+            x_px = int(
+                np.clip(
+                    (track.pitch_x_cm / self.pitch_length_m) * (map_w - 1), 0, map_w - 1
+                )
+            )
+            y_px = int(
+                np.clip(
+                    (track.pitch_y_cm / self.pitch_width_m) * (map_h - 1), 0, map_h - 1
+                )
+            )
+            color = self._track_color(track)
+            if track.cls_name == "Ball":
+                cv2.circle(
+                    scaled_canvas, (x_px, y_px), 6, (0, 0, 0), -1, lineType=cv2.LINE_AA
+                )
+                cv2.circle(
+                    scaled_canvas, (x_px, y_px), 4, color, -1, lineType=cv2.LINE_AA
+                )
+            else:
+                cv2.circle(
+                    scaled_canvas, (x_px, y_px), 5, color, -1, lineType=cv2.LINE_AA
+                )
+                cv2.circle(
+                    scaled_canvas, (x_px, y_px), 5, (0, 0, 0), 1, lineType=cv2.LINE_AA
+                )
+
+        # Build the dark panel.
+        panel = np.full((panel_height, w_frame, 3), (20, 20, 20), dtype=np.uint8)
+
+        # Centre the pitch in the panel.
+        x0 = (w_frame - map_w) // 2
+        y0 = pad
+        panel[y0 : y0 + map_h, x0 : x0 + map_w] = scaled_canvas
+        cv2.rectangle(
+            panel,
+            (x0 - 1, y0 - 1),
+            (x0 + map_w, y0 + map_h),
+            (60, 60, 60),
+            1,
+            lineType=cv2.LINE_AA,
+        )
+
+        # Status text to the left of the pitch.
+        if status_text:
+            cv2.putText(
+                panel,
+                status_text,
+                (12, panel_height // 2 + 5),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.5,
+                (200, 200, 200),
+                1,
+                lineType=cv2.LINE_AA,
+            )
+
+        # Ball speed below status text.
+        if ball_speed_kmh is not None:
+            speed_label = f"Ball: {ball_speed_kmh:.0f} km/h"
+            cv2.putText(
+                panel,
+                speed_label,
+                (12, panel_height // 2 + 25),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.5,
+                (0, 255, 255),
+                1,
+                lineType=cv2.LINE_AA,
+            )
+
+        # Vertical stack: frame on top, panel below.
+        return np.vstack([frame, panel])
