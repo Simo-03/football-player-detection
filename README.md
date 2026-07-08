@@ -197,4 +197,4 @@ Licensed under MIT — see the `LICENSE` file. Originally developed as an underg
 
 ## Author
 
-Selim Sherif — LinkedIn: `<add your LinkedIn URL>`
+Selim Sherif — LinkedIn: `www.linkedin.com/in/selimsherif`
