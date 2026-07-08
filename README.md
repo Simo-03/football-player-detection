@@ -22,11 +22,37 @@ Team-colored ground markers, 2D pitch minimap, possession bar, pass/turnover cou
 
 | File | Purpose | Architecture | Input Size |
 |------|---------|--------------|------------|
-| `best_players_gk_ball_960_s_e502.pt` | Player / GK / Referee / Ball | YOLO11s | 960 |
+| `best_players_gk_1280_s_e300.pt` | Player / GK / Referee | YOLO11s | 1280 |
 | `pitch_kpts32_y8s_640_e500_AO.pt` | Pitch keypoints (32 landmarks) | YOLOv8s-pose | 640 (run at 960) |
-| `ball_tracking_1280_e300.pt` | Ball tracker (sliced inference) | YOLO11s | 1280 (sliced to 640x640 tiles) |
+| `ball_tracking_1280_e300.pt` | Ball detector (sliced inference) | YOLO11s | 640x640 tiles |
 
 Place model weights in the `models/` directory.
+
+---
+
+## 📊 Results
+
+Headline metrics from the final-year dissertation evaluation. Detection mAP values are from held-out Roboflow validation sets; pipeline metrics are from a 30-second DFL Bundesliga broadcast clip processed at full stride on Apple Silicon MPS (750 frames).
+
+| Area | Metric | Result | Notes |
+|------|--------|--------|--------|
+| Player/GK/referee detection | mAP50 | 0.923 | YOLO11s, held-out validation set |
+| Dedicated ball detection | mAP50 | 0.929 | YOLO11s with sliced inference |
+| Ball detection coverage | Frames with ball | 633 / 750 (84.4%) | 30-second broadcast test clip |
+| Tracking continuity | Player tracks | 23 distinct tracks, median 750 frames | BoT-SORT with sparse optical-flow GMC |
+| Homography stability | Valid projection | 693 / 750 frames (92.4%) | 15 additional fallback frames (2.0%) |
+| Team assignment | Manual sample accuracy | 100 / 100 player observations | Five annotated frames; one transient error seen outside sample |
+| Possession/pass analytics | Clip summary | Team 1: 54% possession, Team 0: 46%; 7 passes, 2 turnovers | Rule-based event estimates |
+
+Not yet reported: end-to-end FPS, full MOTChallenge metrics (IDF1/MOTA/HOTA over a longer labelled sequence), independent ground-truth homography reprojection error, and pass/possession precision-recall. Those should be tracked in future evaluation runs before making stronger real-time or tactical-accuracy claims.
+
+---
+
+## 🧩 Key Engineering Challenges
+
+**Camera movement and homography stability.** Broadcast footage shifts constantly, so a homography solved from one frame can fail when pitch keypoints are sparse, noisy, or clustered in a small region. The pipeline uses `HomographyTransformer` in `src/analytics/homography_simple.py`, which calls OpenCV RANSAC homography estimation, then the main loop gates each candidate by inlier count, inlier ratio, pitch span, and median reprojection error before accepting it. When a candidate fails, the pipeline reuses the previous valid transform for up to 60 frames and clamps projected player-position jumps before smoothing, preventing short keypoint failures from creating tactical-map jumps.
+
+**Tracking robustness through occlusion.** Players overlap frequently, leave the frame, and re-enter near similar-looking teammates, which makes ID continuity difficult even when detections are good. `src/vision/tracker.py` runs Ultralytics tracking with the committed BoT-SORT config in `configs/botsort.yaml`, using persistent tracks, confidence/IoU thresholds, a 30-frame track buffer, score fusion, and sparse optical-flow global motion compensation to keep IDs stable across camera motion and brief occlusions. The default config currently has `with_reid: False`, so appearance ReID is best treated as future work rather than a claimed feature of the committed pipeline.
 
 ---
 
@@ -167,4 +193,8 @@ scripts/
 
 ## © License
 
-This project is for educational and research purposes.
+Licensed under MIT — see the `LICENSE` file. Originally developed as an undergraduate final year project.
+
+## Author
+
+Selim Sherif — LinkedIn: `<add your LinkedIn URL>`

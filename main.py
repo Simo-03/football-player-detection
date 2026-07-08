@@ -14,7 +14,7 @@ from src.vision.tracker import Tracker
 PROJECT_ROOT = Path(__file__).resolve().parent
 
 DEFAULT_BALL_TRACKER_WEIGHTS = "models/ball_tracking_1280_e300.pt"
-DEFAULT_PLAYER_TRACKER_WEIGHTS = "models/best_players_gk_ball_960_s_e502.pt"
+DEFAULT_PLAYER_TRACKER_WEIGHTS = "models/best_players_gk_1280_s_e300.pt"
 DEFAULT_PITCH_WEIGHTS = "models/pitch_kpts32_y8s_640_e500_AO.pt"
 DEFAULT_TRACKER_CFG = "configs/botsort.yaml"
 
@@ -297,6 +297,11 @@ def build_parser(project_root: Path) -> argparse.ArgumentParser:
         action="store_true",
         help="Generate per-team pass network PNG images.",
     )
+    parser.add_argument(
+        "--csv",
+        action="store_true",
+        help="Write per-frame tracks.csv with all detections and homography status.",
+    )
     return parser
 
 
@@ -363,7 +368,7 @@ def main() -> None:
     tracker = Tracker(
         weights=str(tracker_weights),
         device=args.device,
-        image_size=960,
+        image_size=1280,
         tracker_cfg=str(tracker_cfg),
     )
     pitch_detector = PitchKeypointDetector(
@@ -398,6 +403,8 @@ def main() -> None:
 
     pass_network_dir = run_output_dir / "pass_network" if args.pass_network else None
 
+    csv_path = run_output_dir / "tracks.csv" if args.csv else None
+
     processed_frames = run_video_pipeline(
         video_path=video_path,
         tracker=tracker,
@@ -425,6 +432,7 @@ def main() -> None:
         trajectory_track_ids=args.trajectory_track,
         report_output_dir=report_dir,
         pass_network_output_dir=pass_network_dir,
+        csv_output_path=csv_path,
     )
 
     print(f"Processed frames: {processed_frames}")

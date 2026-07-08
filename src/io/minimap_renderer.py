@@ -167,6 +167,70 @@ class MinimapRenderer:
 
         return canvas
 
+    def _team_arrow_color(self, team_id: Optional[int]) -> Tuple[int, int, int]:
+        if team_id == 0:
+            return (100, 100, 255)
+        if team_id == 1:
+            return (255, 100, 100)
+        return (200, 200, 200)
+
+    def _draw_pass_arrows(
+        self,
+        canvas: np.ndarray,
+        pass_arrows: List[Tuple[Tuple[float, float], Tuple[float, float], int, float]],
+        canvas_w: int,
+        canvas_h: int,
+    ) -> None:
+        """Draw fading pass arrows on a canvas.
+
+        Each arrow is (passer_pos_cm, receiver_pos_cm, team_id, age_fraction)
+        where age_fraction goes from 0.0 (fresh) to 1.0 (about to expire).
+        """
+        for passer_pos, receiver_pos, team_id, age_frac in pass_arrows:
+            p1x = int(
+                np.clip(
+                    (passer_pos[0] / self.pitch_length_m) * (canvas_w - 1),
+                    0,
+                    canvas_w - 1,
+                )
+            )
+            p1y = int(
+                np.clip(
+                    (passer_pos[1] / self.pitch_width_m) * (canvas_h - 1),
+                    0,
+                    canvas_h - 1,
+                )
+            )
+            p2x = int(
+                np.clip(
+                    (receiver_pos[0] / self.pitch_length_m) * (canvas_w - 1),
+                    0,
+                    canvas_w - 1,
+                )
+            )
+            p2y = int(
+                np.clip(
+                    (receiver_pos[1] / self.pitch_width_m) * (canvas_h - 1),
+                    0,
+                    canvas_h - 1,
+                )
+            )
+
+            base_color = self._team_arrow_color(team_id)
+            alpha = 1.0 - age_frac
+            color = tuple(int(c * alpha) for c in base_color)
+            thickness = 2 if age_frac < 0.5 else 1
+
+            cv2.arrowedLine(
+                canvas,
+                (p1x, p1y),
+                (p2x, p2y),
+                color,
+                thickness,
+                line_type=cv2.LINE_AA,
+                tipLength=0.25,
+            )
+
     def _track_color(self, track: Track) -> Tuple[int, int, int]:
         if track.cls_name == "Ball":
             return (245, 245, 245)
@@ -179,7 +243,13 @@ class MinimapRenderer:
         return (255, 0, 0)
 
     def draw_minimap(
-        self, tracks: List[Track], status_text: Optional[str] = None
+        self,
+        tracks: List[Track],
+        status_text: Optional[str] = None,
+        possessor_id: Optional[int] = None,
+        pass_arrows: Optional[
+            List[Tuple[Tuple[float, float], Tuple[float, float], int, float]]
+        ] = None,
     ) -> np.ndarray:
         canvas = self._base_canvas.copy()
 
@@ -194,8 +264,17 @@ class MinimapRenderer:
                 cv2.circle(canvas, (x_px, y_px), 5, (0, 0, 0), -1, lineType=cv2.LINE_AA)
                 cv2.circle(canvas, (x_px, y_px), 3, color, -1, lineType=cv2.LINE_AA)
             else:
+                if possessor_id is not None and track.track_id == possessor_id:
+                    cv2.circle(
+                        canvas, (x_px, y_px), 7, (0, 255, 255), 2, lineType=cv2.LINE_AA
+                    )
                 cv2.circle(canvas, (x_px, y_px), 4, color, -1, lineType=cv2.LINE_AA)
                 cv2.circle(canvas, (x_px, y_px), 4, (0, 0, 0), 1, lineType=cv2.LINE_AA)
+
+        if pass_arrows:
+            self._draw_pass_arrows(
+                canvas, pass_arrows, self.minimap_width_px, self.minimap_height_px
+            )
 
         if status_text:
             cv2.putText(
@@ -241,6 +320,10 @@ class MinimapRenderer:
         panel_height: int = 200,
         status_text: Optional[str] = None,
         ball_speed_kmh: Optional[float] = None,
+        possessor_id: Optional[int] = None,
+        pass_arrows: Optional[
+            List[Tuple[Tuple[float, float], Tuple[float, float], int, float]]
+        ] = None,
     ) -> np.ndarray:
         """Return a new image: video frame on top, dark panel with radar below."""
         h_frame, w_frame = frame.shape[:2]
@@ -286,12 +369,24 @@ class MinimapRenderer:
                     scaled_canvas, (x_px, y_px), 4, color, -1, lineType=cv2.LINE_AA
                 )
             else:
+                if possessor_id is not None and track.track_id == possessor_id:
+                    cv2.circle(
+                        scaled_canvas,
+                        (x_px, y_px),
+                        8,
+                        (0, 255, 255),
+                        2,
+                        lineType=cv2.LINE_AA,
+                    )
                 cv2.circle(
                     scaled_canvas, (x_px, y_px), 5, color, -1, lineType=cv2.LINE_AA
                 )
                 cv2.circle(
                     scaled_canvas, (x_px, y_px), 5, (0, 0, 0), 1, lineType=cv2.LINE_AA
                 )
+
+        if pass_arrows:
+            self._draw_pass_arrows(scaled_canvas, pass_arrows, map_w, map_h)
 
         # Build the dark panel.
         panel = np.full((panel_height, w_frame, 3), (20, 20, 20), dtype=np.uint8)
