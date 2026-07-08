@@ -14,6 +14,7 @@ from src.analytics.possession import PossessionTracker, TeamPossessionTracker
 from src.analytics.team_assignment import TeamAssigner
 from src.core.pitch import SoccerPitchConfiguration
 from src.core.types import Track
+from src.io.csv_writer import CsvWriter
 from src.io.minimap_renderer import MinimapRenderer
 from src.vision.pitch_keypoint_detector import PitchKeypointDetector
 from src.vision.tracker import Tracker
@@ -593,6 +594,7 @@ def run_video_pipeline(
     trajectory_track_ids: Optional[list[int]] = None,
     report_output_dir: Optional[Path] = None,
     pass_network_output_dir: Optional[Path] = None,
+    csv_output_path: Optional[Path] = None,
 ) -> int:
     if vid_stride < 1:
         raise ValueError("vid_stride must be >= 1")
@@ -676,10 +678,17 @@ def run_video_pipeline(
     pass_detector = (
         PassDetector() if enable_possession and enable_team_assignment else None
     )
+    csv_writer = CsvWriter(str(csv_output_path)) if csv_output_path is not None else None
 
     ball_pos_buffer: deque[tuple[float, float] | None] = deque(maxlen=5)
     effective_dt = vid_stride / fps
     ball_speed_kmh: float | None = None
+
+    # Pass arrows for minimap: (passer_pos_cm, receiver_pos_cm, team_id, created_frame)
+    _pass_arrow_duration = 30  # frames (~1 sec at 30fps)
+    _active_pass_arrows: list[
+        tuple[tuple[float, float], tuple[float, float], int, int]
+    ] = []
 
     try:
         for frame_data in tracker.frames(
@@ -934,6 +943,41 @@ def run_video_pipeline(
             else:
                 ball_speed_kmh = None
 
+            if csv_writer is not None:
+                # Build list with player/GK/ref tracks + synthetic ball track
+                csv_tracks = list(tracks)
+                if ball_xy is not None:
+                    from src.core.types import Detection, Track as TrackCls
+
+                    bx, by = ball_xy
+                    ball_det = Detection(
+                        bbox=(bx - 5, by - 5, bx + 5, by + 5),
+                        conf=1.0,
+                        cls_name="Ball",
+                        cls_id=3,
+                    )
+                    ball_track = TrackCls(detection=ball_det, track_id=-1)
+                    # Project ball to pitch if homography is available
+                    if homography_transformer is not None:
+                        ball_pitch = homography_transformer.transform_points(
+                            np.array([[bx, by]], dtype=np.float32)
+                        )
+                        if np.isfinite(ball_pitch).all():
+                            ball_track.pitch_x_cm = float(ball_pitch[0][0])
+                            ball_track.pitch_y_cm = float(ball_pitch[0][1])
+                    csv_tracks.append(ball_track)
+                csv_writer.write_frame(
+                    frame_idx=frame_data.frame_idx,
+                    tracks=csv_tracks,
+                    width=frame_data.width,
+                    height=frame_data.height,
+                    homography_valid=(h_status.status == "valid"),
+                    homography_used_fallback=(h_status.status == "fallback"),
+                    homography_stale_frames=h_status.stale_frames,
+                    homography_status=h_status.status,
+                    homography_reject_reason=h_status.reason,
+                )
+
             possessor_id: int | None = None
             if possession_tracker is not None:
                 possessor_id = possession_tracker.update(tracks, ball_xy)
@@ -942,7 +986,29 @@ def run_video_pipeline(
                 team_possession_tracker.update(possessor_id, tracks)
 
             if pass_detector is not None:
-                pass_detector.update(possessor_id, tracks, frame_data.frame_idx)
+                pass_event = pass_detector.update(
+                    possessor_id, tracks, frame_data.frame_idx
+                )
+                if pass_event is not None and h_status.status == "valid":
+                    _active_pass_arrows.append(
+                        (
+                            pass_event.passer_pos_cm,
+                            pass_event.receiver_pos_cm,
+                            pass_event.team_id,
+                            frame_data.frame_idx,
+                        )
+                    )
+
+            # Build pass arrow list with age fractions and prune expired.
+            _active_pass_arrows = [
+                a
+                for a in _active_pass_arrows
+                if frame_data.frame_idx - a[3] <= _pass_arrow_duration
+            ]
+            minimap_pass_arrows = [
+                (a[0], a[1], a[2], (frame_data.frame_idx - a[3]) / _pass_arrow_duration)
+                for a in _active_pass_arrows
+            ]
 
             _draw_possession_indicator(yolo_frame, tracks, possessor_id)
             yolo_writer.write(yolo_frame)
@@ -975,6 +1041,8 @@ def run_video_pipeline(
                 panel_height=radar_panel_height,
                 status_text=_status_text(h_status),
                 ball_speed_kmh=ball_speed_kmh,
+                possessor_id=possessor_id,
+                pass_arrows=minimap_pass_arrows if minimap_pass_arrows else None,
             )
             if team_possession_tracker is not None:
                 _draw_possession_bar(
@@ -1000,6 +1068,8 @@ def run_video_pipeline(
     finally:
         yolo_writer.release()
         tactical_writer.release()
+        if csv_writer is not None:
+            csv_writer.close()
 
     if team_possession_tracker is not None:
         pcts = team_possession_tracker.percentages()
