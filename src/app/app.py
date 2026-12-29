@@ -678,7 +678,9 @@ def run_video_pipeline(
     pass_detector = (
         PassDetector() if enable_possession and enable_team_assignment else None
     )
-    csv_writer = CsvWriter(str(csv_output_path)) if csv_output_path is not None else None
+    csv_writer = (
+        CsvWriter(str(csv_output_path)) if csv_output_path is not None else None
+    )
 
     ball_pos_buffer: deque[tuple[float, float] | None] = deque(maxlen=5)
     effective_dt = vid_stride / fps
